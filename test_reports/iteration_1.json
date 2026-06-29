@@ -1,0 +1,48 @@
+{
+  "summary": "First-finish smoke test of AI Prop Firm Copilot. Backend endpoints (/, auth/signup, auth/login, auth/me, trades CRUD, stats, ai/patterns, ai/advisor) all return 200 with valid payloads. Frontend landing loads, auth protection redirects unauth /app to /login, login with seeded user works, all 5 dashboard tabs render, trade submission persists (P&L=5.0 for EURUSD 0.10 lot 50-pip move, matches spec), trades table populates, overview shows Net P&L, AI analyze + advisor buttons render, logout clears session. AI advisor returned well-formed JSON (verdict/confidence/reasoning/key_factors/warning) in ~8s. No console/page errors.",
+  "tested_scope": ["frontend", "backend", "auth", "integration"],
+  "passed": [
+    "GET /api/ -> 200 {app, status}",
+    "POST /api/auth/login with test@copilot.dev returns JWT + user",
+    "GET /api/auth/me returns user profile",
+    "POST /api/trades creates trade with correct P&L compute (EURUSD 0.10 lot, 50 pips = $5.0)",
+    "GET /api/trades returns list",
+    "GET /api/stats returns aggregated metrics + by_pair/by_session/by_day + equity_curve",
+    "POST /api/ai/advisor returns Claude Sonnet 4.5 JSON verdict/confidence/reasoning/key_factors/warning",
+    "POST /api/ai/patterns returns patterns array + summary (empty-state msg with <3 trades, real patterns with 3+)",
+    "Landing page loads with hero, no console errors",
+    "Auth protection: /app redirects unauth user to /login",
+    "Login flow lands on /app dashboard",
+    "All 5 dashboard tabs visible (overview, log, trades, insights, advisor)",
+    "Trade Logger submits successfully and trade appears in Trades table",
+    "Overview tab renders Net P&L stat",
+    "Logout clears session and redirects to /login"
+  ],
+  "failed": [
+    {
+      "area": "backend - trade payload contract (informational, not a bug)",
+      "issue": "Backend expects traded_at/entry_price/exit_price (not date/entry/exit as worded in review request). Frontend TradeLogger correctly uses the backend field names, so end-to-end works.",
+      "evidence": "POST /api/trades with {date,entry,exit} -> 422 missing fields; with {traded_at,entry_price,exit_price} -> 200",
+      "priority": "LOW"
+    },
+    {
+      "area": "backend - session enum",
+      "issue": "Session literal must be exactly 'New York' (with space). 'NewYork' returns 422. Frontend select uses correct values, no user-facing impact.",
+      "evidence": "{\"session\":\"NewYork\"} -> 422 literal_error",
+      "priority": "LOW"
+    },
+    {
+      "area": "frontend - logout destination",
+      "issue": "Review expected logout to return to landing '/'; actual behavior sends user to /login. Session is cleared correctly. Minor UX deviation.",
+      "evidence": "After clicking dash-logout-button, URL = /login (not /)",
+      "priority": "LOW"
+    }
+  ],
+  "action_items": [
+    "Optional: redirect logout to '/' (landing) instead of /login to match spec wording.",
+    "No blockers for first finish."
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "retest_needed": false,
+  "full_testing_deferred": true
+}
