@@ -43,7 +43,10 @@ export default function Login() {
             />
           </div>
           <div>
-            <label className="text-xs text-zinc-500 uppercase tracking-widest font-mono block mb-2">Password</label>
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-xs text-zinc-500 uppercase tracking-widest font-mono">Password</label>
+              <Link to="/forgot-password" data-testid="login-forgot-link" className="text-xs text-zinc-400 hover:text-[#00E676] transition-colors font-mono">Forgot?</Link>
+            </div>
             <input
               data-testid="login-password-input"
               type="password" required value={password} onChange={(e) => setPassword(e.target.value)}

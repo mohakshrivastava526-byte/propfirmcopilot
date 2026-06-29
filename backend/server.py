@@ -22,6 +22,7 @@ from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 import pdfplumber
 import pandas as pd
 import httpx
+import resend
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -32,6 +33,9 @@ DB_NAME = os.environ["DB_NAME"]
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALGO = "HS256"
 EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
+RESEND_API_KEY = os.environ["RESEND_API_KEY"]
+SENDER_EMAIL = os.environ["SENDER_EMAIL"]
+resend.api_key = RESEND_API_KEY
 
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
@@ -149,6 +153,85 @@ async def login(body: LoginIn):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     token = create_token(user["id"])
     return {"token": token, "user": {"id": user["id"], "email": user["email"], "name": user["name"]}}
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+    reset_base_url: str
+
+class ResetPasswordIn(BaseModel):
+    token: str
+    new_password: str = Field(min_length=6, max_length=128)
+
+def _reset_email_html(name: str, link: str) -> str:
+    return f"""
+    <div style="background:#050505;padding:40px 0;font-family:Arial,Helvetica,sans-serif;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr><td align="center">
+          <table role="presentation" width="440" cellpadding="0" cellspacing="0" style="background:#0a0a0a;border:1px solid #1f1f1f;border-radius:6px;padding:36px;">
+            <tr><td style="color:#ffffff;font-size:22px;font-weight:700;padding-bottom:8px;">COPILOT<span style="color:#00E676;">.</span></td></tr>
+            <tr><td style="color:#a1a1aa;font-size:14px;line-height:22px;padding-bottom:24px;">
+              Hi {name or 'trader'}, we got a request to reset your AI Prop Firm Copilot password. Click the button below to set a new one. This link expires in 30 minutes.
+            </td></tr>
+            <tr><td style="padding-bottom:24px;">
+              <a href="{link}" style="background:#00E676;color:#000000;text-decoration:none;font-size:14px;font-weight:600;padding:12px 24px;border-radius:4px;display:inline-block;">Reset password</a>
+            </td></tr>
+            <tr><td style="color:#52525b;font-size:12px;line-height:18px;">
+              If you didn't request this, you can safely ignore this email — your password won't change.<br/><br/>
+              Or paste this link into your browser:<br/><span style="color:#71717a;word-break:break-all;">{link}</span>
+            </td></tr>
+          </table>
+        </td></tr>
+      </table>
+    </div>
+    """
+
+async def send_reset_email(to_email: str, name: str, link: str):
+    params = {
+        "from": SENDER_EMAIL,
+        "to": [to_email],
+        "subject": "Reset your Copilot password",
+        "html": _reset_email_html(name, link),
+    }
+    return await asyncio.to_thread(resend.Emails.send, params)
+
+@api.post("/auth/forgot-password")
+async def forgot_password(body: ForgotPasswordIn):
+    user = await db.users.find_one({"email": body.email.lower()})
+    # Always return generic success to avoid leaking which emails are registered
+    if user:
+        jti = str(uuid.uuid4())
+        await db.users.update_one({"id": user["id"]}, {"$set": {"reset_jti": jti}})
+        token = jwt.encode(
+            {"sub": user["id"], "type": "reset", "jti": jti,
+             "exp": datetime.now(timezone.utc) + timedelta(minutes=30)},
+            JWT_SECRET, algorithm=JWT_ALGO,
+        )
+        link = f"{body.reset_base_url.rstrip('/')}/reset-password?token={token}"
+        try:
+            await send_reset_email(user["email"], user.get("name", ""), link)
+        except Exception as e:
+            logger.exception("reset email failed")
+            raise HTTPException(status_code=500, detail="Could not send reset email. Try again later.")
+    return {"ok": True, "message": "If an account exists for that email, a reset link is on its way."}
+
+@api.post("/auth/reset-password")
+async def reset_password(body: ResetPasswordIn):
+    try:
+        payload = jwt.decode(body.token, JWT_SECRET, algorithms=[JWT_ALGO])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=400, detail="This reset link has expired. Request a new one.")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid reset link.")
+    if payload.get("type") != "reset":
+        raise HTTPException(status_code=400, detail="Invalid reset link.")
+    user = await db.users.find_one({"id": payload.get("sub")})
+    if not user or user.get("reset_jti") != payload.get("jti"):
+        raise HTTPException(status_code=400, detail="This reset link has already been used or is invalid.")
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"password": hash_pw(body.new_password)}, "$unset": {"reset_jti": ""}},
+    )
+    return {"ok": True, "message": "Password updated. You can now log in."}
 
 @api.get("/auth/me")
 async def me(user=Depends(get_current_user)):

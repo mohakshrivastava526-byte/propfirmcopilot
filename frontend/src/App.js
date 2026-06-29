@@ -5,6 +5,8 @@ import Landing from "@/pages/Landing";
 import Login from "@/pages/Login";
 import Signup from "@/pages/Signup";
 import Waitlist from "@/pages/Waitlist";
+import ForgotPassword from "@/pages/ForgotPassword";
+import ResetPassword from "@/pages/ResetPassword";
 import Dashboard from "@/pages/Dashboard";
 import "@/App.css";
 
@@ -24,6 +26,8 @@ function App() {
             <Route path="/" element={<Landing />} />
             <Route path="/waitlist" element={<Waitlist />} />
             <Route path="/login" element={<Login />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/app/*" element={<Protected><Dashboard /></Protected>} />
             <Route path="*" element={<Navigate to="/" replace />} />

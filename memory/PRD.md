@@ -66,3 +66,9 @@ Build a trade journal SaaS for forex prop firm challengers (brand: @traderskom /
 - Frontend (JournalUpload.jsx): handleFile posts upload, then pollJob() polls /journal/status every 2.5s (5min cap) showing the loading state until done/error.
 - Verified end-to-end (testing iteration_5): real ~2MB PDF -> 50 trades in ~100s, no 524, import + DNA rebuild OK. Same async path fixes the CSV case.
 - Known TODOs (non-blocking): single-worker assumption for in-flight jobs; status endpoint returns full trades on every poll (egress); server.py >700 lines (split into routers).
+
+## Implemented (v3.4 — 2026-06 — Forgot Password [Resend])
+- "Forgot?" link on /login → /forgot-password (email entry) → secure JWT reset token (type=reset, jti single-use, 30-min expiry) emailed via Resend → /reset-password?token=... sets new password.
+- Endpoints: POST /api/auth/forgot-password {email, reset_base_url} (generic success, no email enumeration), POST /api/auth/reset-password {token, new_password}. reset_jti stored on user doc, cleared on use (single-use enforced).
+- Email via Resend SDK (asyncio.to_thread), HTML template, sender onboarding@resend.dev. Env: RESEND_API_KEY, SENDER_EMAIL.
+- LIMITATION: Resend test mode only delivers to the account owner email (mohakshrivastava526@gmail.com) until a sending DOMAIN is verified at resend.com/domains and SENDER_EMAIL is switched to that domain. Token+reset logic verified end-to-end via curl; real delivery confirmed to owner address.
