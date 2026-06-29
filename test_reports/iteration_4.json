@@ -1,0 +1,18 @@
+{
+  "summary": "Verified journal upload bug fix (removal of manual Content-Type:multipart/form-data in axios). Full end-to-end CSV upload flow now succeeds: backend POST /api/journal/upload returns 200 with extracted trades, frontend preview panel renders, and POST /api/journal/confirm completes successfully importing trades.",
+  "tested_scope": ["backend", "frontend", "integration", "auth"],
+  "passed": [
+    "POST /api/auth/login returns 200 with valid JWT for test@copilot.dev",
+    "Direct curl: POST /api/journal/upload with CSV returns 200 + {count:2, trades:[...]} with correctly parsed pair/direction/session/pnl",
+    "Frontend: login -> Upload Journal tab -> set CSV via [data-testid=upload-file-input] triggers POST /api/journal/upload -> 200",
+    "Preview panel [data-testid=upload-preview-panel] appears with 2 extracted trades (EURUSD long London / GBPUSD short New York)",
+    "No error toast / no .error elements on page after upload",
+    "Click [data-testid=upload-confirm-button] -> POST /api/journal/confirm 200, redirected to overview with Trading DNA built and trades imported"
+  ],
+  "failed": [],
+  "action_items": [],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "retest_needed": false,
+  "full_testing_deferred": true,
+  "notes": "PDF upload path not tested (no sample PDF available); CSV path which exercised same multipart code path works end-to-end, so the multipart-boundary bug fix is verified. Recharts width(-1) console warnings exist on overview but are unrelated and non-blocking."
+}

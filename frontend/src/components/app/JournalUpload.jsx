@@ -23,7 +23,7 @@ export default function JournalUpload({ onImported }) {
     const fd = new FormData();
     fd.append("file", f);
     try {
-      const { data } = await api.post("/journal/upload", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      const { data } = await api.post("/journal/upload", fd);
       if (data.count === 0) toast.error("No trades extracted. Try a different file.");
       else toast.success(`Extracted ${data.count} trades. Review below.`);
       setTrades(data.trades || []);
