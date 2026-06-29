@@ -1,0 +1,25 @@
+{
+  "summary": "Iteration 3 testing covered Challenge Tracker (CRUD + progress math), MetaApi sync forwarder, MT4/MT5 HTML statement import, and the new Challenge UI tab + MetaApi sync card. All backend endpoints and frontend flows passed.",
+  "tested_scope": ["backend", "frontend", "auth", "integration"],
+  "passed": [
+    "POST /api/auth/login returns JWT for test@copilot.dev",
+    "POST /api/challenges creates active challenge (FTMO, 100k, 5/10/10, mindays=4, totaldays=30, start=2026-01-01) and deactivates prior actives",
+    "GET /api/challenges returns history ordered desc",
+    "DELETE /api/challenges/{id} returns {ok: true}",
+    "GET /api/challenges/active/progress returns correct math: cumulative_pnl=170, target_usd=10000, max_dd_usd=10000, daily_limit_usd=5000, progress_pct=1.7, days_traded=8, worst_day_pnl=-30, pass_probability=50.9 — matches seeded ~8 day trade history",
+    "POST /api/metaapi/sync forwards to MetaApi cloud and returns HTTP 400 with upstream 401 UnauthorizedError detail preserved",
+    "POST /api/journal/upload accepts .html MT4/MT5 statement: returns 200 with parsed trades (EURUSD +50, GBPUSD -20) — extract_text_from_html path reachable",
+    "Frontend login -> /app dashboard works",
+    "tab-challenge opens Challenge Tracker; challenge-empty shown when no active challenge",
+    "challenge-new-button + create flow with all data-testids works; challenge-progress-panel renders with profit target, pass probability, max DD used, today vs daily limit, days stats, worst day, and tracking summary",
+    "Upload Journal dropzone lists 'HTML (MT4/MT5)' in supported types",
+    "MetaApi sync card renders with all 5 testids (token, account, region, days, sync button)",
+    "Submitting fake MetaApi token triggers backend forwarding and surfaces error in UI"
+  ],
+  "failed": [],
+  "action_items": [],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "retest_needed": false,
+  "full_testing_deferred": true,
+  "notes": "Numbers shown in UI match backend exactly: $170 / $10,000 (1.7%), Pass Prob 50.9%, Worst Day -$30.00, Days Traded 8/4. No regressions observed on existing tabs (Overview shows Trading DNA 'Patient London Session Sniper'). MetaApi sync intentionally tested with fake token — verified error propagation only; real broker sync not exercised."
+}

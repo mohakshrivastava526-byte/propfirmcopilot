@@ -19,6 +19,7 @@ from datetime import datetime, timezone, timedelta
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 import pdfplumber
 import pandas as pd
+import httpx
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -386,6 +387,21 @@ def extract_text_from_csv(data: bytes) -> str:
     except Exception:
         return data.decode("utf-8", errors="ignore")[:30000]
 
+def extract_text_from_html(data: bytes) -> str:
+    """Parse MT4/MT5 HTML statement: prefers the 'Closed Transactions' table."""
+    try:
+        tables = pd.read_html(io.BytesIO(data))
+        parts = []
+        for i, df in enumerate(tables):
+            parts.append(f"### Table {i}")
+            parts.append(df.to_csv(index=False))
+        return "\n".join(parts)[:30000]
+    except Exception:
+        try:
+            return data.decode("utf-8", errors="ignore")[:30000]
+        except Exception:
+            return ""
+
 EXTRACT_SYSTEM = (
     "You are a forex trade journal parser. Extract EVERY trade from the provided journal data. "
     "For each trade, return: traded_at (ISO YYYY-MM-DD), day (Monday-Sunday), session (London|New York|Asia|Overlap), "
@@ -431,6 +447,9 @@ async def journal_upload(file: UploadFile = File(...), user=Depends(get_current_
             trades = await ai_extract_trades(text_payload=text)
         elif name.endswith(".csv") or "csv" in mime:
             text = extract_text_from_csv(data)
+            trades = await ai_extract_trades(text_payload=text)
+        elif name.endswith((".html", ".htm")) or "html" in mime:
+            text = extract_text_from_html(data)
             trades = await ai_extract_trades(text_payload=text)
         elif name.endswith((".png", ".jpg", ".jpeg", ".webp")) or mime.startswith("image/"):
             img_b64 = base64.b64encode(data).decode()
@@ -655,6 +674,233 @@ async def override_stats(user=Depends(get_current_user)):
     }
 
 # ---------- Auto-rebuild on trade create ----------
+
+# =========================================================
+#               CHALLENGE TRACKER
+# =========================================================
+
+class ChallengeIn(BaseModel):
+    firm_name: str = Field(min_length=1, max_length=60)
+    account_size: float = Field(gt=0)
+    daily_loss_limit_pct: float = Field(gt=0, le=100)
+    max_drawdown_pct: float = Field(gt=0, le=100)
+    profit_target_pct: float = Field(gt=0, le=100)
+    min_trading_days: int = Field(ge=0, default=0)
+    total_days: int = Field(gt=0, default=30)
+    start_date: str  # ISO date
+
+@api.post("/challenges")
+async def create_challenge(body: ChallengeIn, user=Depends(get_current_user)):
+    # Deactivate previous active challenges (only one active at a time)
+    await db.challenges.update_many({"user_id": user["id"], "active": True}, {"$set": {"active": False}})
+    doc = body.model_dump()
+    doc.update({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "status": "active",
+        "active": True,
+        "created_at": now_iso(),
+    })
+    await db.challenges.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api.get("/challenges")
+async def list_challenges(user=Depends(get_current_user)):
+    return await db.challenges.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(50)
+
+@api.delete("/challenges/{cid}")
+async def delete_challenge(cid: str, user=Depends(get_current_user)):
+    res = await db.challenges.delete_one({"id": cid, "user_id": user["id"]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Challenge not found")
+    return {"ok": True}
+
+@api.get("/challenges/active/progress")
+async def challenge_progress(user=Depends(get_current_user)):
+    ch = await db.challenges.find_one({"user_id": user["id"], "active": True}, {"_id": 0})
+    if not ch:
+        return {"challenge": None}
+    start = ch["start_date"][:10]
+    trades = await db.trades.find({"user_id": user["id"], "traded_at": {"$gte": start}}, {"_id": 0}).sort("traded_at", 1).to_list(5000)
+    account = ch["account_size"]
+    daily_limit_usd = account * ch["daily_loss_limit_pct"] / 100
+    max_dd_usd = account * ch["max_drawdown_pct"] / 100
+    target_usd = account * ch["profit_target_pct"] / 100
+
+    # Group P&L by day
+    by_day = {}
+    days_traded_set = set()
+    cumulative = 0.0
+    peak = 0.0
+    breached_max_dd = False
+    breached_daily = False
+    worst_day_pnl = 0.0
+    for t in trades:
+        d = t["traded_at"][:10]
+        days_traded_set.add(d)
+        by_day[d] = by_day.get(d, 0.0) + t["pnl"]
+        cumulative += t["pnl"]
+        peak = max(peak, cumulative)
+        if peak - cumulative > max_dd_usd:
+            breached_max_dd = True
+    for d, p in by_day.items():
+        if p < worst_day_pnl:
+            worst_day_pnl = p
+        if -p > daily_limit_usd:
+            breached_daily = True
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_pnl = by_day.get(today, 0.0)
+    today_used_pct = round(100 * (-today_pnl) / daily_limit_usd, 1) if daily_limit_usd > 0 else 0
+    if today_used_pct < 0:
+        today_used_pct = 0
+    progress_pct = round(100 * cumulative / target_usd, 1) if target_usd > 0 else 0
+    dd_used_pct = round(100 * (peak - cumulative) / max_dd_usd, 1) if max_dd_usd > 0 else 0
+
+    # Determine status
+    status_v = "active"
+    if breached_max_dd or breached_daily:
+        status_v = "failed"
+    elif cumulative >= target_usd and len(days_traded_set) >= ch.get("min_trading_days", 0):
+        status_v = "passed"
+    if status_v != ch.get("status"):
+        await db.challenges.update_one({"id": ch["id"]}, {"$set": {"status": status_v}})
+
+    # Days remaining
+    try:
+        start_dt = datetime.fromisoformat(start)
+        days_elapsed = (datetime.now(timezone.utc).date() - start_dt.date()).days
+    except Exception:
+        days_elapsed = 0
+    days_remaining = max(0, ch["total_days"] - days_elapsed)
+
+    # Simple pass probability: blend of progress, dd headroom, days remaining
+    headroom = max(0, 100 - dd_used_pct)
+    daily_safety = max(0, 100 - today_used_pct)
+    progress_score = min(100, max(0, progress_pct))
+    if status_v == "passed":
+        pass_prob = 100
+    elif status_v == "failed":
+        pass_prob = 0
+    else:
+        pass_prob = round(0.5 * progress_score + 0.3 * headroom + 0.2 * daily_safety, 1)
+
+    return {
+        "challenge": ch,
+        "metrics": {
+            "cumulative_pnl": round(cumulative, 2),
+            "target_usd": round(target_usd, 2),
+            "max_dd_usd": round(max_dd_usd, 2),
+            "daily_limit_usd": round(daily_limit_usd, 2),
+            "progress_pct": progress_pct,
+            "dd_used_pct": dd_used_pct,
+            "today_used_pct": today_used_pct,
+            "today_pnl": round(today_pnl, 2),
+            "worst_day_pnl": round(worst_day_pnl, 2),
+            "days_traded": len(days_traded_set),
+            "days_elapsed": days_elapsed,
+            "days_remaining": days_remaining,
+            "status": status_v,
+            "breached_daily": breached_daily,
+            "breached_max_dd": breached_max_dd,
+            "pass_probability": pass_prob,
+        }
+    }
+
+# =========================================================
+#               METAAPI MT4/MT5 SYNC
+# =========================================================
+
+class MetaApiSyncIn(BaseModel):
+    token: str = Field(min_length=10)
+    account_id: str = Field(min_length=1)
+    region: str = Field(default="new-york")  # new-york | london | singapore
+    days: int = Field(default=180, ge=1, le=730)
+
+@api.post("/metaapi/sync")
+async def metaapi_sync(body: MetaApiSyncIn, bg: BackgroundTasks, user=Depends(get_current_user)):
+    base = f"https://mt-client-api-v1.{body.region}.agiliumtrade.ai"
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=body.days)
+    url = f"{base}/users/current/accounts/{body.account_id}/history-deals/time/{start.isoformat()}/{end.isoformat()}"
+    try:
+        async with httpx.AsyncClient(timeout=30) as cli:
+            r = await cli.get(url, headers={"auth-token": body.token})
+        if r.status_code != 200:
+            raise HTTPException(status_code=400, detail=f"MetaApi error {r.status_code}: {r.text[:200]}")
+        deals = r.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"MetaApi unreachable: {str(e)[:200]}")
+
+    # Pair deals into trades: match position id with opening + closing deal
+    by_position = {}
+    for d in deals:
+        pid = d.get("positionId") or d.get("orderId") or d.get("id")
+        by_position.setdefault(pid, []).append(d)
+
+    docs = []
+    days_en = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+
+    def session_from_hour(h: int) -> str:
+        if 7 <= h < 12:
+            return "London"
+        if 12 <= h < 17:
+            return "Overlap"
+        if 17 <= h < 22:
+            return "New York"
+        return "Asia"
+
+    for pid, ds in by_position.items():
+        ds = sorted(ds, key=lambda x: x.get("time", ""))
+        opens = [x for x in ds if x.get("entryType") == "DEAL_ENTRY_IN"]
+        closes = [x for x in ds if x.get("entryType") in ("DEAL_ENTRY_OUT", "DEAL_ENTRY_OUT_BY")]
+        if not opens or not closes:
+            continue
+        o, c = opens[0], closes[-1]
+        try:
+            opened_at = datetime.fromisoformat(o["time"].replace("Z","+00:00"))
+        except Exception:
+            opened_at = datetime.now(timezone.utc)
+        symbol = (o.get("symbol") or c.get("symbol") or "").upper().replace("/", "")
+        if not symbol:
+            continue
+        direction = "long" if (o.get("type") == "DEAL_TYPE_BUY") else "short"
+        pnl = sum(float(x.get("profit", 0) or 0) + float(x.get("swap", 0) or 0) + float(x.get("commission", 0) or 0) for x in ds)
+        docs.append({
+            "id": str(uuid.uuid4()),
+            "user_id": user["id"],
+            "traded_at": opened_at.isoformat(),
+            "day": days_en[opened_at.weekday()],
+            "session": session_from_hour(opened_at.hour),
+            "pair": symbol,
+            "direction": direction,
+            "entry_price": float(o.get("price", 0) or 0),
+            "exit_price": float(c.get("price", 0) or 0),
+            "lots": float(o.get("volume", 0) or 0),
+            "pnl": round(pnl, 2),
+            "rr": None,
+            "notes": f"MetaApi import · position {pid}",
+            "created_at": now_iso(),
+            "imported": True,
+            "metaapi_position_id": str(pid),
+        })
+
+    # Dedupe against existing imports
+    if docs:
+        existing = await db.trades.find(
+            {"user_id": user["id"], "metaapi_position_id": {"$in": [d["metaapi_position_id"] for d in docs]}},
+            {"metaapi_position_id": 1}
+        ).to_list(10000)
+        seen = {e.get("metaapi_position_id") for e in existing}
+        docs = [d for d in docs if d["metaapi_position_id"] not in seen]
+        if docs:
+            await db.trades.insert_many(docs)
+            bg.add_task(rebuild_profile, user["id"])
+
+    return {"imported": len(docs), "total_deals": len(deals)}
 
 app.include_router(api)
 app.add_middleware(

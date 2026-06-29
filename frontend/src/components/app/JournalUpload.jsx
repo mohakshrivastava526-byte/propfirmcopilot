@@ -2,6 +2,7 @@ import { useState, useRef } from "react";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { Upload, FileText, Check, X, Loader2, Sparkles, Trash2 } from "lucide-react";
+import MetaApiSync from "./MetaApiSync";
 
 const SESSIONS = ["London","New York","Asia","Overlap"];
 const DAYS = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
@@ -68,7 +69,7 @@ export default function JournalUpload({ onImported }) {
     <div className="max-w-6xl">
       <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono mb-2">// Journal Import</div>
       <h2 className="font-display text-3xl tracking-tight mb-3">Upload your trading journal.</h2>
-      <p className="text-sm text-zinc-400 mb-8 max-w-2xl">Drop a PDF, Excel, CSV or a screenshot. Claude will read it, extract every trade, and you confirm. Once imported, the AI builds your Trading DNA profile.</p>
+      <p className="text-sm text-zinc-400 mb-8 max-w-2xl">Drop a PDF, Excel, CSV, MT4/MT5 HTML statement or a screenshot. Claude reads it, extracts every trade, and you confirm. Once imported, the AI builds your Trading DNA profile.</p>
 
       {!trades.length && (
         <div
@@ -81,7 +82,7 @@ export default function JournalUpload({ onImported }) {
         >
           <input
             ref={inputRef} type="file"
-            accept=".pdf,.csv,.xlsx,.xls,image/*"
+            accept=".pdf,.csv,.xlsx,.xls,.html,.htm,image/*"
             onChange={(e) => handleFile(e.target.files[0])}
             className="hidden"
             data-testid="upload-file-input"
@@ -96,7 +97,7 @@ export default function JournalUpload({ onImported }) {
             <>
               <Upload size={32} strokeWidth={1.5} className="text-zinc-500 mx-auto mb-4" />
               <p className="font-display text-xl mb-2">Drop your journal here</p>
-              <p className="text-sm text-zinc-500 font-mono uppercase tracking-widest">or click to browse · PDF · XLSX · CSV · PNG/JPG</p>
+              <p className="text-sm text-zinc-500 font-mono uppercase tracking-widest">or click to browse · PDF · XLSX · CSV · HTML (MT4/MT5) · PNG/JPG</p>
               {file && <p className="mt-4 text-xs text-zinc-400 font-mono">{file.name}</p>}
             </>
           )}
@@ -162,6 +163,18 @@ export default function JournalUpload({ onImported }) {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* MetaApi sync */}
+      {!trades.length && (
+        <div className="mt-8">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="flex-1 h-px bg-white/5" />
+            <span className="text-[10px] text-zinc-600 uppercase tracking-widest font-mono">or sync live</span>
+            <div className="flex-1 h-px bg-white/5" />
+          </div>
+          <MetaApiSync onImported={onImported} />
         </div>
       )}
     </div>

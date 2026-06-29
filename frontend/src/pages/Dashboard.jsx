@@ -3,16 +3,18 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { LogOut, LayoutDashboard, ListPlus, History, Brain, Target, Upload } from "lucide-react";
+import { LogOut, LayoutDashboard, ListPlus, History, Brain, Target, Upload, Trophy } from "lucide-react";
 import Overview from "@/components/app/Overview";
 import TradeLogger from "@/components/app/TradeLogger";
 import TradesTable from "@/components/app/TradesTable";
 import AIInsights from "@/components/app/AIInsights";
 import TradeAdvisor from "@/components/app/TradeAdvisor";
 import JournalUpload from "@/components/app/JournalUpload";
+import ChallengeTracker from "@/components/app/ChallengeTracker";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "challenge", label: "Challenge", icon: Trophy },
   { id: "upload", label: "Upload Journal", icon: Upload },
   { id: "log", label: "Log Trade", icon: ListPlus },
   { id: "trades", label: "Trades", icon: History },
@@ -91,6 +93,7 @@ export default function Dashboard() {
         ) : (
           <>
             {tab === "overview" && <Overview stats={stats} trades={trades} />}
+            {tab === "challenge" && <ChallengeTracker />}
             {tab === "upload" && <JournalUpload onImported={() => { refresh(); setTab("overview"); }} />}
             {tab === "log" && <TradeLogger onCreated={refresh} onDone={() => setTab("trades")} />}
             {tab === "trades" && <TradesTable trades={trades} onChanged={refresh} />}
