@@ -37,3 +37,10 @@ Build a trade journal SaaS for forex prop firm challengers (brand: @traderskom /
 - P2: Subscription billing (Stripe — Free / Pro $29 / Funded $49)
 - P3: B2B white-label portal for prop firms
 - P3: Mobile responsive polish + PWA
+
+## Implemented (v2 — 2026-02 — Journal Upload + AI Decision Engine)
+- Backend: /api/journal/{upload,confirm}, /api/profile, /api/profile/build, /api/ai/precheck, /api/overrides, /api/overrides/stats
+- File extraction: PDF (pdfplumber), Excel (pandas + openpyxl), CSV (pandas), Image (Claude vision via ImageContent)
+- Trading DNA profile: personality_type, risk_profile, best/worst day/session/pair, avg_rr, emotional_patterns, losing_habits, strengths, personal_rules, summary — auto-rebuilt in background on every trade insert
+- Frontend: Upload Journal tab with drag-drop + editable preview table, Trading DNA card on Overview, Pre-Trade GREEN/YELLOW/RED modal in Log Trade flow, Override Scorecard on Overview ("You ignored the AI N times. It was right K of those.")
+- Continuous learning: BackgroundTasks rebuilds the DNA profile after each new trade
