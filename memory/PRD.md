@@ -44,3 +44,9 @@ Build a trade journal SaaS for forex prop firm challengers (brand: @traderskom /
 - Trading DNA profile: personality_type, risk_profile, best/worst day/session/pair, avg_rr, emotional_patterns, losing_habits, strengths, personal_rules, summary — auto-rebuilt in background on every trade insert
 - Frontend: Upload Journal tab with drag-drop + editable preview table, Trading DNA card on Overview, Pre-Trade GREEN/YELLOW/RED modal in Log Trade flow, Override Scorecard on Overview ("You ignored the AI N times. It was right K of those.")
 - Continuous learning: BackgroundTasks rebuilds the DNA profile after each new trade
+
+## Implemented (v3 — 2026-02 — Challenge Tracker + MT4/MT5 Integration)
+- Backend: /api/challenges (POST/GET/DELETE), /api/challenges/active/progress, /api/metaapi/sync
+- Challenge progress math: cumulative P&L, profit-target %, max-DD used %, today vs daily-limit %, days traded/elapsed/remaining, worst day, breach detection, pass-probability formula (50% progress + 30% DD headroom + 20% daily safety)
+- MT4/MT5 import paths: (a) HTML statement upload via pandas.read_html through existing /journal/upload, (b) MetaApi.cloud REST sync via /metaapi/sync (user provides token + account_id + region, server fetches history-deals and pairs entry/exit into trade records, dedupes via metaapi_position_id)
+- Frontend: Challenge tab with empty state + create form + live progress panel (4 stat cards with progress bars, 4 day-metric cards, history list); MetaApi sync card on Upload Journal page; HTML/HTM added to accepted formats
