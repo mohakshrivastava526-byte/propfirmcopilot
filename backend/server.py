@@ -478,8 +478,13 @@ async def _run_extraction_job(job_id: str, name: str, mime: str, data: bytes):
             "status": "done", "count": len(cleaned), "trades": cleaned, "updated_at": now_iso()}})
     except Exception as e:
         logger.exception("extraction job failed")
+        msg = str(e)
+        if "Budget has been exceeded" in msg or "budget" in msg.lower():
+            msg = "AI budget exceeded. Add balance under Profile → Universal Key, then try again."
+        else:
+            msg = f"Could not extract trades: {msg[:200]}"
         await db.journal_jobs.update_one({"id": job_id}, {"$set": {
-            "status": "error", "error": f"Could not extract trades: {str(e)[:200]}", "updated_at": now_iso()}})
+            "status": "error", "error": msg, "updated_at": now_iso()}})
 
 @api.post("/journal/upload")
 async def journal_upload(file: UploadFile = File(...), user=Depends(get_current_user)):

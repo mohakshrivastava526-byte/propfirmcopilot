@@ -1,0 +1,45 @@
+{
+  "summary": "Verified the budget-exceeded error handling path end-to-end. Backend _run_extraction_job correctly maps litellm 'Budget has been exceeded' (and any error containing 'budget') to the friendly message 'AI budget exceeded. Add balance under Profile → Universal Key, then try again.' before persisting status='error' on the journal_jobs doc. Frontend JournalUpload renders that exact message as a Sonner toast.error. Async job mechanism remains healthy: upload returns job_id in <5s, status transitions to a terminal state. The Emergent LLM budget has actually RECOVERED during this run — the real sample PDF extracted 50 trades in ~72s, so the live error path could not be reproduced via real upload; it was instead verified by (a) direct invocation of _run_extraction_job with a mocked ai_extract_trades raising the exact litellm budget exception, and (b) Playwright route-interception of /api/journal/status to confirm the toast.",
+  "tested_scope": ["backend", "frontend", "integration"],
+  "passed": [
+    "Direct invocation of _run_extraction_job with raise Exception('Budget has been exceeded! Current cost: 1.51, Max budget: 1.4') -> job doc status='error', error='AI budget exceeded. Add balance under Profile → Universal Key, then try again.'",
+    "Same friendly mapping for 'litellm.BudgetExceededError: budget exhausted' (case-insensitive 'budget' substring match)",
+    "Non-budget exception -> error='Could not extract trades: <truncated raw msg>' (no leaked traceback)",
+    "POST /api/journal/upload returns {job_id, status:'processing'} in ~5s (no hang)",
+    "GET /api/journal/status/{job_id} transitions processing -> done; count=50 trades on real sample PDF (~72s total)",
+    "GET /api/journal/status/{unknown-uuid} -> 404",
+    "POST /api/journal/upload without Authorization -> 401/403",
+    "pytest backend/tests/test_journal_async.py: 4/4 PASSED in 193s",
+    "Frontend: Sonner toast renders the friendly 'AI budget exceeded. Add balance under Profile → Universal Key, then try again.' message when /api/journal/status returns status='error' with the friendly error (verified via Playwright route mock + screenshot)",
+    "Frontend: extracting spinner clears after terminal state; no infinite 'processing' UI"
+  ],
+  "failed": [],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Overview / Trading DNA", "issues": ["Recharts emits repeated 'width(-1) and height(-1) of chart should be greater than 0' console warnings (cosmetic, charts still render). Pre-existing from iteration_4/5, unrelated to this fix."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_journal_async.py",
+    "/app/test_reports/pytest/journal_async_iter6.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py _run_extraction_job: budget detection uses 'in msg.lower()' substring on 'budget' which is broad enough to also catch 'BudgetExceededError'. Good. Consider also matching 'rate limit' / 'quota' so similar provider-side throttling errors get a user-friendly message too.",
+    "server.py is still 1012 lines (>700 guideline). No new growth this iteration but the split into routers (auth/journal/trades/profile/ai) is still recommended.",
+    "journal_status returns the full trades array on every poll. Consider trimming response to {status, count, error} while processing and only attaching trades on the final 'done' poll to reduce egress (~2.5s polling on a 50-trade payload is wasteful).",
+    "asyncio.create_task in journal_upload has no task registry; if uvicorn worker dies mid-extraction the job sticks in 'processing' forever. Single-worker supervisor config makes this safe today, but add a startup sweep that flips orphaned >5 min processing jobs to error.",
+    "Frontend pollJob hard-caps at 300000ms (5 min). The friendly toast message uses the unicode arrow '→' — works in Sonner but ensure font supports it on all browsers (verified Chromium OK)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (4/4 pytest + 3/3 direct mapping cases)", "frontend": "100% (friendly toast rendered for mocked error response)"},
+  "test_credentials": "test@copilot.dev / test1234 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None. Real sample PDF re-used at /tmp/upload_test/journal.pdf. Mocked error injection done in a transient job doc that was deleted after the test.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Budget on the Emergent LLM Key was effectively NOT exceeded during this run — the live extraction succeeded with 50 trades. Live budget-exceeded reproduction is therefore not possible right now; subsequent testers should rely on the route-mock approach (Playwright page.route on /api/journal/status/**) or the direct _run_extraction_job invocation pattern used in this iteration to validate the error-message contract. Backend test file: /app/backend/tests/test_journal_async.py (run with `pytest backend/tests/test_journal_async.py -o addopts='' --tb=short` to bypass the xdist parallel config). data-testids unchanged: upload-dropzone, upload-file-input, upload-preview-panel, upload-confirm-button.",
+  "rca of the issue": "Original symptom: extraction failed with raw litellm message 'Budget has been exceeded! Current cost 1.51, Max budget 1.4'. Root cause was infrastructure (Emergent Universal Key budget cap), not code. Fix in server.py:481-487 catches the exception in the background task, detects 'budget' substring (case-insensitive) and rewrites the error to a user-actionable message before persisting status='error' on journal_jobs. Frontend JournalUpload.jsx:30-31 surfaces that message via toast.error. Verified contract under both real (budget recovered -> done) and simulated (mocked exception + route interception -> friendly toast) conditions."
+}
