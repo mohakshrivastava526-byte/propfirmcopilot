@@ -1,0 +1,55 @@
+{
+  "summary": "Verified Claude->Groq migration for all 5 AI endpoints + UI flows. 12/12 backend pytest PASSED. UI: Login, Trading DNA Rebuild, AI Insights analyze, Trade Advisor (TAKE verdict citing 100% EURUSD WR + 63.2% Monday + London edge), Recap caption + copy toast, Pre-Trade modal (GREEN verdict citing 46.7% (n=60)), Override saves trade ('Trade logged' toast, persisted in trades table 60->61). No 402/budget errors anywhere. Non-AI regression endpoints stats/trades/challenges/waitlist/forgot-password all healthy.",
+  "tested_scope": ["backend", "frontend", "integration"],
+  "passed": [
+    "POST /api/ai/patterns -> 200 with patterns list + summary (Groq)",
+    "POST /api/ai/advisor -> 200 with TAKE/SKIP verdict + reasoning (Groq)",
+    "POST /api/ai/precheck -> 200 with GREEN/YELLOW/RED + historical_winrate + facts (Groq)",
+    "POST /api/profile/build -> 200 with personality_type + summary (Groq)",
+    "POST /api/ai/recap -> 200 with caption string (Groq)",
+    "Explicit no-402-budget guard across all 5 AI endpoints",
+    "GET /api/stats, /api/trades, /api/challenges, /api/challenges/active/progress -> healthy",
+    "POST /api/waitlist (public) -> 200 ok:true",
+    "POST /api/auth/forgot-password -> <500",
+    "Frontend: Login (test@copilot.dev/test1234) -> redirected to /app",
+    "Frontend: dna-rebuild-button -> no error toast (DNA rebuilt via Groq)",
+    "Frontend: ai-analyze-button on tab-insights -> patterns/summary rendered, no budget toast",
+    "Frontend: tab-advisor -> advisor-ask-button -> advisor-verdict-text shows 'TAKE' with real reasoning citing 100% WR EURUSD + 63.2% Monday WR + London session edge",
+    "Frontend: tab-recap -> recap-generate-button -> recap-copy-button visible (caption generated); recap-copy-button -> 'Copied to clipboard' toast",
+    "Frontend: Pre-Trade modal opens on trade-submit, shows GREEN verdict with 'historical_winrate: 46.7% (n=60)' citation",
+    "Frontend: pretrade-override-button -> 'Trade logged' toast, trade persisted (trades table 60->61). API cleanup deleted the test trade afterwards."
+  ],
+  "failed": [],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "RecapGenerator", "issue": "copy() calls navigator.clipboard.writeText() without try/catch. In environments where clipboard write is blocked (iframes, some headless contexts, insecure origins), this throws an uncaught runtime error and triggers React's dev error overlay even though the success toast still fires. Wrap in try/catch and toast.error on failure.", "selector": "[data-testid=\"recap-copy-button\"]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard header", "issues": ["Pre-existing <span> inside <option> hydration warning from emergent visual-editor instrumentation (Dashboard.jsx:97 challenge selector). Cosmetic, identical to iteration_7/_8."]},
+      {"screen": "Overview", "issues": ["Pre-existing recharts width(-1)/height(-1) console warnings on initial render. Charts render correctly."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_groq_ai.py",
+    "/app/test_reports/pytest/groq_ai_iter9.xml"
+  ],
+  "action_items": [
+    "OPTIONAL/LOW: Wrap navigator.clipboard.writeText in RecapGenerator.copy() with try/catch so failed clipboard writes don't bubble up as uncaught runtime errors. Functionally fine in user browsers, but cleans up the console."
+  ],
+  "critical_code_review_comments": [
+    "server.py line 463 and 820: chat = make_chat(...) is allocated then never used (groq_complete is called instead). Dead code from the migration — safe to delete the make_chat() calls in /ai/advisor and /ai/precheck to avoid confusion.",
+    "groq_complete error mapping is good: rate_limit/quota/insufficient/credit -> 402 with Groq-specific message; invalid api key/auth/401 -> 502 with 'Update it in settings'. Distinct from the older BUDGET_MSG used by ai_send (Claude path) which now only fires for the image journal extraction.",
+    "server.py is 1208 lines (was 1179) — modularisation feedback still applies; not blocking.",
+    "Recap copy() should toast.error on clipboard failure rather than relying on optimistic success. Same fix pattern applies wherever navigator.clipboard is used."
+  ],
+  "updated_files": ["/app/backend/tests/test_groq_ai.py", "/app/test_reports/iteration_9.json"],
+  "success_rate": {"backend": "100% (12/12 pytest, all 5 AI endpoints + 6 regression)", "frontend": "100% on the 6 critical flows tested (Login, DNA, Insights, Advisor, Recap+Copy, PreTrade+Override+Save)"},
+  "test_credentials": "test@copilot.dev / test1234 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Inserted 1 transient trade via UI to validate Pre-Trade->Override->Save flow, then deleted it via DELETE /api/trades/{id}. Waitlist row TEST_iter9@example.com inserted by pytest (dedupe-safe).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Groq migration is verified end-to-end. Reusable backend regression at /app/backend/tests/test_groq_ai.py — run with `pytest backend/tests/test_groq_ai.py -o addopts='' --tb=short`. All testids in use: tab-insights, tab-advisor, tab-recap, tab-log, ai-analyze-button, dna-rebuild-button, advisor-ask-button, advisor-verdict-text, advisor-verdict-panel, recap-generate-button, recap-copy-button, trade-submit-button, trade-entry-input, trade-exit-input, trade-rr-input, trade-notes-input, pretrade-override-button, pretrade-skip-button. Pre-existing console noise (visual-editor <span> inside <option>, recharts width(-1)) is from earlier iterations, ignore. Journal screenshot upload still uses Claude (make_chat) — only test if Emergent budget is restored; otherwise expect 402 with friendly BUDGET_MSG.",
+  "rca of the issue": "N/A — this iteration verifies the migration. Root cause that motivated the change: Emergent LLM budget exhaustion caused all 5 AI features to 402. Fix: switched 5 AI endpoints + DNA rebuild + journal text extraction to user-owned Groq key (llama-3.3-70b-versatile) via groq_complete(). Only journal image/screenshot extraction still uses Claude (Groq has no vision in that model). groq_complete() maps Groq-specific errors (rate limit/quota/auth) cleanly to 402/502."
+}

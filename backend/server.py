@@ -23,6 +23,7 @@ import pdfplumber
 import pandas as pd
 import httpx
 import resend
+from groq import AsyncGroq
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -36,6 +37,9 @@ EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
 RESEND_API_KEY = os.environ["RESEND_API_KEY"]
 SENDER_EMAIL = os.environ["SENDER_EMAIL"]
 resend.api_key = RESEND_API_KEY
+GROQ_API_KEY = os.environ["GROQ_API_KEY"]
+GROQ_MODEL = "llama-3.3-70b-versatile"
+groq_client = AsyncGroq(api_key=GROQ_API_KEY)
 
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
@@ -352,6 +356,30 @@ async def get_stats(challenge_id: Optional[str] = None, user=Depends(get_current
 # ---------- AI Service ----------
 BUDGET_MSG = "AI budget exceeded. Add balance under Profile → Universal Key, then try again."
 
+async def groq_complete(system_prompt: str, user_text: str, json_mode: bool = True, temperature: float = 0.6) -> str:
+    """Text completion via the user's own Groq key (llama-3.3-70b-versatile)."""
+    try:
+        kwargs = {
+            "model": GROQ_MODEL,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_text},
+            ],
+            "temperature": temperature,
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        resp = await groq_client.chat.completions.create(**kwargs)
+        return resp.choices[0].message.content or ""
+    except Exception as e:
+        s = str(e).lower()
+        if "rate limit" in s or "rate_limit" in s or "quota" in s or "insufficient" in s or "credit" in s:
+            raise HTTPException(status_code=402, detail="Groq limit reached. Check your Groq account quota, then try again.")
+        if "invalid api key" in s or "authentication" in s or "401" in s:
+            raise HTTPException(status_code=502, detail="Groq API key is invalid. Update it in settings.")
+        logger.exception("Groq call failed")
+        raise HTTPException(status_code=502, detail="AI service is unavailable right now. Try again in a moment.")
+
 async def ai_send(chat, msg):
     """Send to the LLM, mapping budget/quota errors to a clear, actionable HTTP error."""
     try:
@@ -404,9 +432,7 @@ async def ai_patterns(user=Depends(get_current_user)):
         "Return ONLY valid JSON in this exact format: "
         '{"patterns":[{"type":"strength|weakness","title":"...","insight":"...","metric":"..."}],"summary":"one-paragraph honest assessment"}'
     )
-    chat = make_chat(f"patterns-{user['id']}", system)
-    msg = UserMessage(text=f"Analyze this trader's data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY the JSON. No prose, no markdown.")
-    raw = await ai_send(chat, msg)
+    raw = await groq_complete(system, f"Analyze this trader's data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY the JSON. No prose, no markdown.")
     text = raw if isinstance(raw, str) else str(raw)
     # extract JSON block
     m = re.search(r"\{[\s\S]*\}", text)
@@ -435,7 +461,7 @@ async def ai_advisor(body: AdvisorIn, user=Depends(get_current_user)):
         f"TRADER HISTORY:\n{context}\n\nReturn ONLY JSON."
     )
     chat = make_chat(f"advisor-{user['id']}-{uuid.uuid4()}", system)
-    raw = await ai_send(chat, UserMessage(text=setup))
+    raw = await groq_complete(system, setup)
     text = raw if isinstance(raw, str) else str(raw)
     m = re.search(r"\{[\s\S]*\}", text)
     if m:
@@ -538,16 +564,17 @@ EXTRACT_SYSTEM = (
 )
 
 async def ai_extract_trades(text_payload: Optional[str] = None, image_b64: Optional[str] = None) -> List[dict]:
-    chat = make_chat(f"extract-{uuid.uuid4()}", EXTRACT_SYSTEM)
     if image_b64:
+        # Groq llama-3.3-70b is text-only; use Claude (Emergent key) for screenshot/vision extraction
+        chat = make_chat(f"extract-{uuid.uuid4()}", EXTRACT_SYSTEM)
         msg = UserMessage(
             text="Extract all trades from this journal screenshot. Return ONLY the JSON.",
             file_contents=[ImageContent(image_base64=image_b64)],
         )
+        raw = await chat.send_message(msg)
+        text = raw if isinstance(raw, str) else str(raw)
     else:
-        msg = UserMessage(text=f"Extract all trades from this journal data:\n\n{text_payload}\n\nReturn ONLY the JSON.")
-    raw = await chat.send_message(msg)
-    text = raw if isinstance(raw, str) else str(raw)
+        text = await groq_complete(EXTRACT_SYSTEM, f"Extract all trades from this journal data:\n\n{text_payload}\n\nReturn ONLY the JSON.")
     m = re.search(r"\{[\s\S]*\}", text)
     if not m:
         return []
@@ -701,7 +728,7 @@ async def rebuild_profile(user_id: str):
         "\"summary\":\"2-3 sentence personalized report\"}"
     )
     chat = make_chat(f"profile-{user_id}", system)
-    raw = await ai_send(chat, UserMessage(text=f"Build the Trading DNA from this data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY JSON."))
+    raw = await groq_complete(system, f"Build the Trading DNA from this data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY JSON.")
     text = raw if isinstance(raw, str) else str(raw)
     try:
         m = re.search(r"\{[\s\S]*\}", text)
@@ -791,7 +818,7 @@ async def ai_precheck(body: PrecheckIn, user=Depends(get_current_user)):
         "Return ONLY JSON."
     )
     chat = make_chat(f"precheck-{user['id']}-{uuid.uuid4()}", system)
-    raw = await ai_send(chat, UserMessage(text=payload))
+    raw = await groq_complete(system, payload)
     text = raw if isinstance(raw, str) else str(raw)
     m = re.search(r"\{[\s\S]*\}", text)
     if m:
@@ -1154,9 +1181,11 @@ async def ai_recap(body: RecapIn, user=Depends(get_current_user)):
     )
     detail = "\n".join([f"{t['traded_at'][:10]} {t['pair']} {t['direction']} {t['session']} pnl=${t['pnl']}" for t in trades])
     chat = make_chat(f"recap-{user['id']}-{uuid.uuid4()}", system)
-    raw = await ai_send(chat, UserMessage(
-        text=f"STATS: {json.dumps(stats)}\nTRADES:\n{detail}\n\nWrite the {body.platform} recap now."
-    ))
+    raw = await groq_complete(
+        system,
+        f"STATS: {json.dumps(stats)}\nTRADES:\n{detail}\n\nWrite the {body.platform} recap now.",
+        json_mode=False, temperature=0.8,
+    )
     text = raw if isinstance(raw, str) else str(raw)
     return {"text": text.strip().strip('"'), "stats": stats, "range": {"start": start, "end": end}}
 
