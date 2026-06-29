@@ -31,8 +31,8 @@ export default function TradeAdvisor() {
       const payload = { ...form, rr: parseFloat(form.rr) };
       const { data } = await api.post("/ai/advisor", payload);
       setVerdict(data);
-    } catch {
-      toast.error("Advisor unavailable. Try again.");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Advisor unavailable. Try again.");
     } finally {
       setLoading(false);
     }

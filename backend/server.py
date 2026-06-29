@@ -275,7 +275,7 @@ async def create_trade(body: TradeIn, bg: BackgroundTasks, user=Depends(get_curr
     })
     await db.trades.insert_one(doc)
     doc.pop("_id", None)
-    bg.add_task(rebuild_profile, user["id"])
+    bg.add_task(rebuild_profile_safe, user["id"])
     return doc
 
 @api.get("/trades", response_model=List[TradeOut])
@@ -350,6 +350,19 @@ async def get_stats(challenge_id: Optional[str] = None, user=Depends(get_current
     return build_stats(trades)
 
 # ---------- AI Service ----------
+BUDGET_MSG = "AI budget exceeded. Add balance under Profile → Universal Key, then try again."
+
+async def ai_send(chat, msg):
+    """Send to the LLM, mapping budget/quota errors to a clear, actionable HTTP error."""
+    try:
+        return await chat.send_message(msg)
+    except Exception as e:
+        s = str(e).lower()
+        if "budget" in s or "quota" in s:
+            raise HTTPException(status_code=402, detail=BUDGET_MSG)
+        logger.exception("AI call failed")
+        raise HTTPException(status_code=502, detail="AI service is unavailable right now. Try again in a moment.")
+
 def make_chat(session_id: str, system_prompt: str) -> LlmChat:
     return LlmChat(
         api_key=EMERGENT_LLM_KEY,
@@ -393,7 +406,7 @@ async def ai_patterns(user=Depends(get_current_user)):
     )
     chat = make_chat(f"patterns-{user['id']}", system)
     msg = UserMessage(text=f"Analyze this trader's data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY the JSON. No prose, no markdown.")
-    raw = await chat.send_message(msg)
+    raw = await ai_send(chat, msg)
     text = raw if isinstance(raw, str) else str(raw)
     # extract JSON block
     m = re.search(r"\{[\s\S]*\}", text)
@@ -422,7 +435,7 @@ async def ai_advisor(body: AdvisorIn, user=Depends(get_current_user)):
         f"TRADER HISTORY:\n{context}\n\nReturn ONLY JSON."
     )
     chat = make_chat(f"advisor-{user['id']}-{uuid.uuid4()}", system)
-    raw = await chat.send_message(UserMessage(text=setup))
+    raw = await ai_send(chat, UserMessage(text=setup))
     text = raw if isinstance(raw, str) else str(raw)
     m = re.search(r"\{[\s\S]*\}", text)
     if m:
@@ -664,33 +677,33 @@ async def journal_confirm(body: ConfirmJournalIn, bg: BackgroundTasks, user=Depe
         })
     if docs:
         await db.trades.insert_many(docs)
-    bg.add_task(rebuild_profile, user["id"])
+    bg.add_task(rebuild_profile_safe, user["id"])
     return {"inserted": len(docs)}
 
 # ---------- Trading DNA Profile ----------
 async def rebuild_profile(user_id: str):
+    trades = await db.trades.find({"user_id": user_id}, {"_id": 0}).to_list(5000)
+    if len(trades) < 3:
+        return
+    stats = build_stats(trades)
+    system = (
+        "You are an elite forex trading psychologist + quant analyst. "
+        "Given a trader's complete journal, generate their TRADING DNA profile. "
+        "Be specific, use real numbers from the data, be honest. "
+        "Return ONLY valid JSON: "
+        "{\"personality_type\":\"e.g. Patient Sniper / Emotional Overtrader / Disciplined Scalper\","
+        "\"risk_profile\":\"low|medium|high\","
+        "\"best_day\":\"...\",\"worst_day\":\"...\",\"best_session\":\"...\",\"worst_session\":\"...\","
+        "\"best_pair\":\"...\",\"worst_pair\":\"...\",\"avg_rr\":number,"
+        "\"emotional_patterns\":[\"e.g. 67% loss rate on trades within 1 day of a loss\"],"
+        "\"losing_habits\":[\"...\"],\"strengths\":[\"...\"],"
+        "\"personal_rules\":[\"3 specific actionable rules\"],"
+        "\"summary\":\"2-3 sentence personalized report\"}"
+    )
+    chat = make_chat(f"profile-{user_id}", system)
+    raw = await ai_send(chat, UserMessage(text=f"Build the Trading DNA from this data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY JSON."))
+    text = raw if isinstance(raw, str) else str(raw)
     try:
-        trades = await db.trades.find({"user_id": user_id}, {"_id": 0}).to_list(5000)
-        if len(trades) < 3:
-            return
-        stats = build_stats(trades)
-        system = (
-            "You are an elite forex trading psychologist + quant analyst. "
-            "Given a trader's complete journal, generate their TRADING DNA profile. "
-            "Be specific, use real numbers from the data, be honest. "
-            "Return ONLY valid JSON: "
-            "{\"personality_type\":\"e.g. Patient Sniper / Emotional Overtrader / Disciplined Scalper\","
-            "\"risk_profile\":\"low|medium|high\","
-            "\"best_day\":\"...\",\"worst_day\":\"...\",\"best_session\":\"...\",\"worst_session\":\"...\","
-            "\"best_pair\":\"...\",\"worst_pair\":\"...\",\"avg_rr\":number,"
-            "\"emotional_patterns\":[\"e.g. 67% loss rate on trades within 1 day of a loss\"],"
-            "\"losing_habits\":[\"...\"],\"strengths\":[\"...\"],"
-            "\"personal_rules\":[\"3 specific actionable rules\"],"
-            "\"summary\":\"2-3 sentence personalized report\"}"
-        )
-        chat = make_chat(f"profile-{user_id}", system)
-        raw = await chat.send_message(UserMessage(text=f"Build the Trading DNA from this data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY JSON."))
-        text = raw if isinstance(raw, str) else str(raw)
         m = re.search(r"\{[\s\S]*\}", text)
         if not m:
             return
@@ -700,7 +713,14 @@ async def rebuild_profile(user_id: str):
         profile["trade_count_at_build"] = len(trades)
         await db.profiles.update_one({"user_id": user_id}, {"$set": profile}, upsert=True)
     except Exception:
-        logger.exception("rebuild_profile failed")
+        logger.exception("rebuild_profile parse failed")
+
+async def rebuild_profile_safe(user_id: str):
+    """Background-safe wrapper: never raises (used in BackgroundTasks)."""
+    try:
+        await rebuild_profile(user_id)
+    except Exception:
+        logger.exception("rebuild_profile (bg) failed")
 
 @api.post("/profile/build")
 async def profile_build(user=Depends(get_current_user)):
@@ -771,7 +791,7 @@ async def ai_precheck(body: PrecheckIn, user=Depends(get_current_user)):
         "Return ONLY JSON."
     )
     chat = make_chat(f"precheck-{user['id']}-{uuid.uuid4()}", system)
-    raw = await chat.send_message(UserMessage(text=payload))
+    raw = await ai_send(chat, UserMessage(text=payload))
     text = raw if isinstance(raw, str) else str(raw)
     m = re.search(r"\{[\s\S]*\}", text)
     if m:
@@ -1082,7 +1102,7 @@ async def metaapi_sync(body: MetaApiSyncIn, bg: BackgroundTasks, user=Depends(ge
         docs = [d for d in docs if d["metaapi_position_id"] not in seen]
         if docs:
             await db.trades.insert_many(docs)
-            bg.add_task(rebuild_profile, user["id"])
+            bg.add_task(rebuild_profile_safe, user["id"])
 
     return {"imported": len(docs), "total_deals": len(deals)}
 
@@ -1134,7 +1154,7 @@ async def ai_recap(body: RecapIn, user=Depends(get_current_user)):
     )
     detail = "\n".join([f"{t['traded_at'][:10]} {t['pair']} {t['direction']} {t['session']} pnl=${t['pnl']}" for t in trades])
     chat = make_chat(f"recap-{user['id']}-{uuid.uuid4()}", system)
-    raw = await chat.send_message(UserMessage(
+    raw = await ai_send(chat, UserMessage(
         text=f"STATS: {json.dumps(stats)}\nTRADES:\n{detail}\n\nWrite the {body.platform} recap now."
     ))
     text = raw if isinstance(raw, str) else str(raw)

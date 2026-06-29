@@ -1,0 +1,52 @@
+{
+  "summary": "Verified the budget-exceeded -> HTTP 402 contract for all 5 AI endpoints, friendly message wiring on the frontend (AI Insights toast + Trading DNA rebuild toast), and regression on non-AI flows. 12/12 pytest tests PASSED. Frontend Playwright run captured the exact backend detail string 'AI budget exceeded. Add balance under Profile → Universal Key, then try again.' in the sonner toast on both AIInsights (Run AI Analysis) and TradingDNA (rebuild) buttons. Old generic message 'AI analysis failed. Try again.' is NOT shown.",
+  "tested_scope": ["backend", "frontend", "integration"],
+  "passed": [
+    "POST /api/ai/patterns -> 402 with detail = friendly budget message",
+    "POST /api/ai/advisor (pair/direction/session/day/rr) -> 402 with friendly message",
+    "POST /api/ai/precheck (pair/direction/session/day/rr/setup_notes) -> 402 with friendly message",
+    "POST /api/ai/recap (start_date/end_date/platform/tone) -> 402 with friendly message",
+    "POST /api/profile/build -> 402 with friendly message (rebuild_profile path)",
+    "No 5xx/500/generic-crash from any AI endpoint under budget condition",
+    "Regression: POST /api/auth/login (test@copilot.dev/test1234) -> 200, token returned",
+    "Regression: GET /api/stats -> 200, contains total_trades",
+    "Regression: GET /api/trades -> 200",
+    "Regression: GET /api/challenges -> 200",
+    "Regression: GET /api/challenges/active/progress -> 200/404 (no 5xx)",
+    "Regression: POST /api/waitlist (public, no auth) -> 200 ok:true",
+    "Regression: POST /api/auth/forgot-password -> <500 (endpoint healthy)",
+    "Frontend: TradingDNA dna-rebuild-button click -> sonner toast text = 'AI budget exceeded. Add balance under Profile → Universal Key, then try again.'",
+    "Frontend: AIInsights ai-analyze-button click -> sonner toast text = 'AI budget exceeded. Add balance under Profile → Universal Key, then try again.' (visually verified in screenshot + DOM capture)",
+    "Frontend does NOT show old generic 'AI analysis failed. Try again.' fallback string when backend returns 402"
+  ],
+  "failed": [],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard header", "issues": ["Pre-existing <span> inside <option> hydration warning from emergent visual-editor instrumentation (not from Dashboard.jsx source) — same as iteration_7, cosmetic only."]},
+      {"screen": "Overview", "issues": ["Pre-existing recharts width(-1)/height(-1) console warnings on initial render — same as prior iterations, charts render correctly."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_ai_budget.py",
+    "/app/test_reports/pytest/ai_budget_iter8.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "ai_send() correctly maps both 'budget' and 'quota' substrings (case-insensitive) -> 402; other errors -> 502 with a generic message. Good central handling. Consider also matching 'rate limit' / 429 substrings into a distinct 429 mapping in the future so rate-limit and budget surface differently to UI.",
+    "TradeAdvisor.jsx was listed in files_of_reference — verified pattern uses e.response?.data?.detail too, but it was not exercised in the browser run (no dedicated data-testid trigger was found on Overview). Worth a smoke test next iteration on the Trade Advisor tab.",
+    "/ai/recap also wraps ai_send so budget mapping works there (line 1157). Confirmed via pytest.",
+    "rebuild_profile_safe wraps background calls in try/except so trade-create and journal-confirm bg tasks never raise to the request — verified server.py:718-723. Good.",
+    "server.py is still 1179 lines — same modularisation feedback from iteration_7 still applies. Not blocking."
+  ],
+  "updated_files": ["/app/backend/tests/test_ai_budget.py"],
+  "success_rate": {"backend": "100% (12/12 pytest)", "frontend": "100% (both AI buttons surface backend 402 detail; old generic message gone)"},
+  "test_credentials": "test@copilot.dev / test1234 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Test inserted a waitlist row 'TEST_budget_regress@example.com' (harmless, dedupe-safe). No other persistent data created.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "AI budget contract test lives at /app/backend/tests/test_ai_budget.py — keeps passing whether budget is exhausted (asserts 402+message) or recovered (accepts 2xx). Run with `pytest backend/tests/test_ai_budget.py -o addopts='' --tb=short`. Emergent LLM key budget was exhausted at test time so the 402 path was exercised end-to-end. Frontend testids confirmed: dna-rebuild-button, ai-analyze-button, tab-insights. Sonner toasts live in [data-sonner-toast] nodes — poll for ~5s after click; first 250ms can show stale 'Welcome back' toast from login flow.",
+  "rca of the issue": "N/A — this is a verification of the iteration_8 fix (budget mapping + frontend detail propagation). Original RCA recorded in problem statement: Emergent LLM Key budget exhausted at infra level; fix exposes a clean 402 with actionable detail instead of generic 'AI analysis failed' toast."
+}

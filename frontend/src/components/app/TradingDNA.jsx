@@ -35,8 +35,8 @@ export default function TradingDNA({ tradesCount }) {
       } else {
         toast.message(data.message || "Need more trades");
       }
-    } catch {
-      toast.error("Build failed");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Build failed");
     } finally {
       setBuilding(false);
     }

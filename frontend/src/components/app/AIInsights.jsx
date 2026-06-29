@@ -14,7 +14,7 @@ export default function AIInsights({ trades }) {
       setResult(data);
       if (data.patterns?.length === 0) toast.message(data.summary || "Need more data");
     } catch (e) {
-      toast.error("AI analysis failed. Try again.");
+      toast.error(e.response?.data?.detail || "AI analysis failed. Try again.");
     } finally {
       setLoading(false);
     }
