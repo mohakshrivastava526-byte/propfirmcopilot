@@ -11,6 +11,8 @@ import AIInsights from "@/components/app/AIInsights";
 import TradeAdvisor from "@/components/app/TradeAdvisor";
 import JournalUpload from "@/components/app/JournalUpload";
 import ChallengeTracker from "@/components/app/ChallengeTracker";
+import NotificationBanner from "@/components/app/NotificationBanner";
+import useBreachAlert from "@/lib/useBreachAlert";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -29,6 +31,7 @@ export default function Dashboard() {
   const [trades, setTrades] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  useBreachAlert(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -87,7 +90,8 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-6 py-8">
+      <main className="max-w-7xl mx-auto px-6 py-8 space-y-6">
+        <NotificationBanner />
         {loading ? (
           <div className="text-zinc-500 font-mono text-xs uppercase tracking-widest">Loading...</div>
         ) : (

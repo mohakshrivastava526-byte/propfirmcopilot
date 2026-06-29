@@ -50,3 +50,8 @@ Build a trade journal SaaS for forex prop firm challengers (brand: @traderskom /
 - Challenge progress math: cumulative P&L, profit-target %, max-DD used %, today vs daily-limit %, days traded/elapsed/remaining, worst day, breach detection, pass-probability formula (50% progress + 30% DD headroom + 20% daily safety)
 - MT4/MT5 import paths: (a) HTML statement upload via pandas.read_html through existing /journal/upload, (b) MetaApi.cloud REST sync via /metaapi/sync (user provides token + account_id + region, server fetches history-deals and pairs entry/exit into trade records, dedupes via metaapi_position_id)
 - Frontend: Challenge tab with empty state + create form + live progress panel (4 stat cards with progress bars, 4 day-metric cards, history list); MetaApi sync card on Upload Journal page; HTML/HTM added to accepted formats
+
+## Implemented (v3.1 — 2026-02 — Breach Prevention Alerts)
+- Frontend hook `useBreachAlert` polls `/api/challenges/active/progress` every 60s; fires browser Notification + sonner toast at 60/80/95% of daily-loss or max-DD usage. Per-day debounced via localStorage to prevent spam.
+- `NotificationBanner` on dashboard prompts permission grant; dismissible.
+- Critical (95%) notifications use `requireInteraction:true` so they stay on-screen until acknowledged.
