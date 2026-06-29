@@ -55,3 +55,7 @@ Build a trade journal SaaS for forex prop firm challengers (brand: @traderskom /
 - Frontend hook `useBreachAlert` polls `/api/challenges/active/progress` every 60s; fires browser Notification + sonner toast at 60/80/95% of daily-loss or max-DD usage. Per-day debounced via localStorage to prevent spam.
 - `NotificationBanner` on dashboard prompts permission grant; dismissible.
 - Critical (95%) notifications use `requireInteraction:true` so they stay on-screen until acknowledged.
+
+## Implemented (v3.2 — 2026-02 — AI Recap Generator)
+- Backend POST /api/ai/recap takes start/end date range + platform (twitter/instagram/telegram) + tone (honest/hype/educational) and returns Claude-written caption with real stats. NEVER fabricates numbers.
+- Frontend new "Recap" tab with date pickers, platform/tone pills, generate button, copy-to-clipboard, footer stats (trades, win rate, P&L).

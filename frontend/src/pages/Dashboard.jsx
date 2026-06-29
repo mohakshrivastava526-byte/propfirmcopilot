@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { LogOut, LayoutDashboard, ListPlus, History, Brain, Target, Upload, Trophy } from "lucide-react";
+import { LogOut, LayoutDashboard, ListPlus, History, Brain, Target, Upload, Trophy, Megaphone } from "lucide-react";
 import Overview from "@/components/app/Overview";
 import TradeLogger from "@/components/app/TradeLogger";
 import TradesTable from "@/components/app/TradesTable";
@@ -11,6 +11,7 @@ import AIInsights from "@/components/app/AIInsights";
 import TradeAdvisor from "@/components/app/TradeAdvisor";
 import JournalUpload from "@/components/app/JournalUpload";
 import ChallengeTracker from "@/components/app/ChallengeTracker";
+import RecapGenerator from "@/components/app/RecapGenerator";
 import NotificationBanner from "@/components/app/NotificationBanner";
 import useBreachAlert from "@/lib/useBreachAlert";
 
@@ -22,6 +23,7 @@ const TABS = [
   { id: "trades", label: "Trades", icon: History },
   { id: "insights", label: "AI Insights", icon: Brain },
   { id: "advisor", label: "Trade Advisor", icon: Target },
+  { id: "recap", label: "Recap", icon: Megaphone },
 ];
 
 export default function Dashboard() {
@@ -103,6 +105,7 @@ export default function Dashboard() {
             {tab === "trades" && <TradesTable trades={trades} onChanged={refresh} />}
             {tab === "insights" && <AIInsights trades={trades} />}
             {tab === "advisor" && <TradeAdvisor stats={stats} />}
+            {tab === "recap" && <RecapGenerator />}
           </>
         )}
       </main>

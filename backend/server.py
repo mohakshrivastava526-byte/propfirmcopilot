@@ -902,7 +902,62 @@ async def metaapi_sync(body: MetaApiSyncIn, bg: BackgroundTasks, user=Depends(ge
 
     return {"imported": len(docs), "total_deals": len(deals)}
 
+class RecapIn(BaseModel):
+    start_date: Optional[str] = None  # ISO YYYY-MM-DD; defaults to today
+    end_date: Optional[str] = None
+    platform: Literal["twitter", "instagram", "telegram"] = "twitter"
+    tone: Literal["honest", "hype", "educational"] = "honest"
+
+@api.post("/ai/recap")
+async def ai_recap(body: RecapIn, user=Depends(get_current_user)):
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    start = (body.start_date or today)[:10]
+    end = (body.end_date or today)[:10]
+    trades = await db.trades.find(
+        {"user_id": user["id"], "traded_at": {"$gte": start, "$lte": end + "T23:59:59"}},
+        {"_id": 0},
+    ).sort("traded_at", 1).to_list(500)
+    if not trades:
+        return {"text": "", "stats": None, "message": "No trades in that range."}
+
+    wins = [t for t in trades if t["pnl"] > 0]
+    pnl = round(sum(t["pnl"] for t in trades), 2)
+    stats = {
+        "trades": len(trades),
+        "wins": len(wins),
+        "losses": len(trades) - len(wins),
+        "win_rate": round(100 * len(wins) / len(trades), 1),
+        "pnl": pnl,
+        "pairs": list({t["pair"] for t in trades}),
+    }
+
+    platform_rules = {
+        "twitter": "MAX 280 chars. Punchy. Use line breaks. End with @traderskom. 0-2 emojis allowed.",
+        "instagram": "150-220 words. Story-style. 3-5 line breaks. Hashtags at the end (#forex #propfirm #trading #ftmo).",
+        "telegram": "Concise broadcast. Markdown allowed. 6-10 lines. Use bullet points.",
+    }
+    tone_rules = {
+        "honest": "Brutally honest. Mention losses without sugar-coating.",
+        "hype": "Energetic, confident — but never lie about results.",
+        "educational": "Frame each trade as a learning point. What worked, what didn't.",
+    }
+    system = (
+        "You are a forex trader's social media ghostwriter for @traderskom. "
+        "Write a session recap from real journal data. NEVER invent numbers. "
+        f"Platform: {body.platform.upper()} — {platform_rules[body.platform]} "
+        f"Tone: {body.tone.upper()} — {tone_rules[body.tone]} "
+        "Return ONLY the post text. No preamble, no JSON, no quotes."
+    )
+    detail = "\n".join([f"{t['traded_at'][:10]} {t['pair']} {t['direction']} {t['session']} pnl=${t['pnl']}" for t in trades])
+    chat = make_chat(f"recap-{user['id']}-{uuid.uuid4()}", system)
+    raw = await chat.send_message(UserMessage(
+        text=f"STATS: {json.dumps(stats)}\nTRADES:\n{detail}\n\nWrite the {body.platform} recap now."
+    ))
+    text = raw if isinstance(raw, str) else str(raw)
+    return {"text": text.strip().strip('"'), "stats": stats, "range": {"start": start, "end": end}}
+
 app.include_router(api)
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
