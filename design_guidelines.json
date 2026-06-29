@@ -1,0 +1,121 @@
+{
+  "theme": {
+    "mode": "dark",
+    "archetype": "Archetype 4 (Swiss & High-Contrast) + Terminal Aesthetic",
+    "description": "A high-end, serious trading terminal aesthetic inspired by Linear, Vercel, and Robinhood Pro. Designed for serious forex traders attempting prop firm challenges. Deep obsidian backgrounds, sharp edges, monospace accents, and highly legible tabular data."
+  },
+  "colors": {
+    "background": {
+      "default": "#050505",
+      "surface": "#0E0E0E",
+      "surface_hover": "#171717",
+      "glass": "rgba(10, 10, 10, 0.6)"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A1A1AA",
+      "tertiary": "#71717A"
+    },
+    "border": {
+      "subtle": "rgba(255, 255, 255, 0.08)",
+      "strong": "rgba(255, 255, 255, 0.2)"
+    },
+    "accent": {
+      "primary": "#FFFFFF",
+      "primary_foreground": "#000000",
+      "profit": "#00E676",
+      "loss": "#FF3B30",
+      "highlight": "#3B82F6",
+      "warning": "#F59E0B"
+    }
+  },
+  "typography": {
+    "fonts": {
+      "heading": "Clash Display, sans-serif",
+      "body": "Inter, sans-serif",
+      "mono": "JetBrains Mono, monospace"
+    },
+    "scale": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tighter font-semibold",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight font-medium",
+      "h3": "text-xl sm:text-2xl tracking-tight font-medium",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm text-zinc-400",
+      "mono_data": "font-mono text-sm tracking-tight",
+      "mono_large": "font-mono text-2xl tracking-tight"
+    },
+    "rules": {
+      "headings": "Never use Inter for headings. Keep letter-spacing tight.",
+      "numbers": "All financial figures, P&L, lot sizes, and percentages MUST use JetBrains Mono or a monospaced font to align correctly in tabular formats.",
+      "labels": "Uppercase, wide tracking (tracking-widest), tiny text (text-[10px] or text-xs) for column headers and overlines."
+    }
+  },
+  "spacing_and_layout": {
+    "dashboard": {
+      "grid": "Control Room Grid (dense, gap-4 or gap-6).",
+      "density": "High density. No wasted space. Every pixel counts for trading data.",
+      "cards": "Flat solid background (#0E0E0E), 1px solid border (white/8), no drop shadow. Max border-radius: 4px (rounded-sm or rounded-none)."
+    },
+    "marketing": {
+      "grid": "Swiss Grid with asymmetry. Wide gaps (gap-8 to gap-16).",
+      "padding": "Generous vertical padding for sections (py-24 to py-32).",
+      "hero": "High impact, minimal distraction. Big typography, abstract dark background."
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "Pure white background, black text. Sharp edges (rounded-sm), transition-transform hover:-translate-y-[1px].",
+      "secondary": "Transparent background, 1px white/20 border, white text. Hover: bg-white/5.",
+      "action_take": "Vibrant green (#00E676) background, black text, monospace font.",
+      "action_skip": "Signal red (#FF3B30) background, white text, monospace font."
+    },
+    "inputs": {
+      "style": "Dark surface (#0A0A0A), 1px border (#27272A), rounded-sm. Focus ring should be minimal (ring-1 ring-white/50)."
+    },
+    "tables": {
+      "style": "Border-collapse layout. 1px bottom border on rows. Monospaced numbers for all data cells. Hover effect on rows: bg-white/5."
+    },
+    "charts": {
+      "library": "recharts",
+      "style": "Monochrome lines with profit/loss accents. Grid lines should be very subtle (white/5). No background fills unless it's an area chart with a gradient to transparent."
+    },
+    "glassmorphism": {
+      "usage": "Use ONLY for sticky navbars or floating action modals. bg-black/60 backdrop-blur-xl border-b border-white/10."
+    }
+  },
+  "motion": {
+    "transitions": "Fast and snappy. duration-150 ease-in-out. Traders value speed over decorative motion.",
+    "hover": "Subtle brightness increase or slight translate-y on buttons."
+  },
+  "media": {
+    "icons": {
+      "library": "lucide-react",
+      "style": "Stroke width 1.5, strict and geometric. Use crisp icons."
+    },
+    "images": [
+      {
+        "category": "hero_background",
+        "url": "https://images.unsplash.com/photo-1526289034009-0240ddb68ce3",
+        "description": "Abstract black and white geometric building for the landing page hero background to give a structured, institutional feel.",
+        "usage": "Marketing hero section background with heavy dark gradient overlay (bg-black/80)."
+      },
+      {
+        "category": "dashboard_chart_preview",
+        "url": "https://images.pexels.com/photos/6770775/pexels-photo-6770775.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Dark trading chart showing market fluctuations, used as a visual texture in feature cards.",
+        "usage": "Marketing page feature section (e.g. 'AI Pattern Detector')."
+      }
+    ]
+  },
+  "testing": {
+    "attributes": "All interactive elements MUST include `data-testid` (e.g., `data-testid=\"login-button\"`)."
+  },
+  "instructions_to_main_agent": {
+    "1": "Use pure HTML/Tailwind for marketing layouts. Use Shadcn components for complex interactions (forms, tables, dropdowns, calendars).",
+    "2": "Keep border radii small (max 4px). This is a terminal/trading app, not a friendly social app.",
+    "3": "Use Recharts for the Equity Curve and P&L charts. Ensure colors match the profit/loss palette (#00E676 and #FF3B30).",
+    "4": "In the AI Trade Advisor form, the 'Verdict' output should be stark: A massive TAKE or SKIP in monospace with appropriate neon colors.",
+    "5": "Do NOT use generic purple or teal gradients. Stick to the deep black, white, and signal color palette.",
+    "6": "Data density is key on the dashboard. Avoid unnecessary whitespace between stats, but keep it readable with 1px borders."
+  }
+}
