@@ -1,0 +1,46 @@
+{
+  "summary": "Verified async Journal Upload job fix end-to-end (backend + frontend) using the real ~2MB sample PDF. Backend POST /api/journal/upload now returns {job_id, status:'processing'} in <2s (no Cloudflare 524). Background worker extracts trades via Claude, GET /api/journal/status/{job_id} transitions processing -> done, returning 50 trades in ~1m 40s. Frontend polls correctly, shows 'Reading your journal...' loader, then renders the 50-row editable preview, and Import 50 Trades successfully imports + rebuilds the Trading DNA profile on Overview.",
+  "tested_scope": ["backend", "frontend", "integration", "auth"],
+  "passed": [
+    "POST /api/auth/login with test@copilot.dev / test1234 -> 200 + JWT",
+    "POST /api/journal/upload returns job_id + status='processing' in <2s (measured 1.4s)",
+    "GET /api/journal/status/{job_id} 200 while processing, transitions to status='done' with count=50 trades (sample PDF) within ~100s",
+    "GET /api/journal/status/{unknown} -> 404",
+    "POST /api/journal/upload without Authorization header -> 401/403",
+    "Frontend: landing -> Log in -> /login -> credentials -> /app overview loads with 'Welcome back' toast",
+    "Frontend: Upload Journal tab shows upload-dropzone; setting PDF on upload-file-input triggers POST /journal/upload",
+    "Frontend: 'Reading your journal...' loader (Loader2 spinner) renders during polling phase",
+    "Frontend: pollJob polls /journal/status every 2.5s; after ~115s the upload-preview-panel renders with 50 rows + 'Import 50 trades' confirm button",
+    "Frontend: clicking upload-confirm-button posts /journal/confirm, navigates to Overview, Trading DNA profile ('Session-Dependent Precision Trader') is rebuilt and rendered with stats/strengths/losing-habits/rules",
+    "No Cloudflare 524 / no timeout / no error toast at any stage"
+  ],
+  "failed": [],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Overview / Trading DNA", "issues": ["Recharts emits repeated 'width(-1) and height(-1) of chart should be greater than 0' console warnings (cosmetic, charts still render). Already noted in iteration_4 and unrelated to upload flow."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_journal_async.py",
+    "/app/test_reports/pytest/journal_async.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py uses asyncio.create_task on uvicorn's event loop without a task registry; if multiple workers are used (gunicorn -w >1), in-progress jobs on a dying worker will be lost. With single worker (current supervisor config) this is fine, but worth a TODO comment for production.",
+    "_run_extraction_job stores the full trades array on the journal_jobs doc — for very large files this could bloat Mongo docs (16MB limit). For 50-trade case no issue.",
+    "journal_status returns the full trades array on every poll (every 2.5s, ~40 polls). Consider returning only status while processing and the trades only on 'done' to reduce egress.",
+    "server.py is 1006 lines — over the 700-line guideline. Consider splitting (auth, journal, trades, profile, ai) into routers."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_journal_async.py"
+  ],
+  "success_rate": {"backend": "100% (4/4 pytest)", "frontend": "100% (full e2e PDF upload + import flow)"},
+  "test_credentials": "test@copilot.dev / test1234 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None. Test PDF downloaded to /tmp/upload_test/journal.pdf at runtime from the URL provided in the review request.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest file at /app/backend/tests/test_journal_async.py exercises full async flow on the real PDF (~100s wall time, runs under pytest.ini's -n 2 loadscope by overriding via env if needed — use `REACT_APP_BACKEND_URL=... pytest backend/tests/test_journal_async.py -n 0` for serial since tests share pytest.JOB_ID). Frontend Journal Upload data-testids: upload-dropzone, upload-file-input, upload-preview-panel, upload-confirm-button, upload-cancel-button, upload-row-delete-{i}. Login route is /login (header has 'Log in' link from landing). Allow up to ~3 minutes for polling to complete on a real PDF."
+}

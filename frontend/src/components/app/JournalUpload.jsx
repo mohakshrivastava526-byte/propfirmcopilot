@@ -24,15 +24,38 @@ export default function JournalUpload({ onImported }) {
     fd.append("file", f);
     try {
       const { data } = await api.post("/journal/upload", fd);
-      if (data.count === 0) toast.error("No trades extracted. Try a different file.");
-      else toast.success(`Extracted ${data.count} trades. Review below.`);
-      setTrades(data.trades || []);
+      const jobId = data.job_id;
+      if (!jobId) throw new Error("No job id");
+      const result = await pollJob(jobId);
+      if (result.status === "error") {
+        toast.error(result.error || "Extraction failed");
+      } else {
+        if (result.count === 0) toast.error("No trades extracted. Try a different file.");
+        else toast.success(`Extracted ${result.count} trades. Review below.`);
+        setTrades(result.trades || []);
+      }
     } catch (err) {
       toast.error(err.response?.data?.detail || "Extraction failed");
     } finally {
       setExtracting(false);
     }
   };
+
+  const pollJob = (jobId) =>
+    new Promise((resolve, reject) => {
+      const started = Date.now();
+      const tick = async () => {
+        try {
+          const { data } = await api.get(`/journal/status/${jobId}`);
+          if (data.status === "done" || data.status === "error") return resolve(data);
+          if (Date.now() - started > 300000) return reject(new Error("Extraction timed out"));
+          setTimeout(tick, 2500);
+        } catch (e) {
+          reject(e);
+        }
+      };
+      tick();
+    });
 
   const updateRow = (i, k, v) => {
     setTrades((arr) => arr.map((t, idx) => idx === i ? { ...t, [k]: v } : t));

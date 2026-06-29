@@ -5,6 +5,7 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import io
+import asyncio
 import json
 import re
 import base64
@@ -431,37 +432,7 @@ async def ai_extract_trades(text_payload: Optional[str] = None, image_b64: Optio
     except Exception:
         return []
 
-@api.post("/journal/upload")
-async def journal_upload(file: UploadFile = File(...), user=Depends(get_current_user)):
-    data = await file.read()
-    if len(data) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 15MB)")
-    name = (file.filename or "").lower()
-    mime = (file.content_type or "").lower()
-    try:
-        if name.endswith(".pdf") or "pdf" in mime:
-            text = extract_text_from_pdf(data)
-            trades = await ai_extract_trades(text_payload=text)
-        elif name.endswith((".xlsx", ".xls")) or "spreadsheet" in mime or "excel" in mime:
-            text = extract_text_from_excel(data)
-            trades = await ai_extract_trades(text_payload=text)
-        elif name.endswith(".csv") or "csv" in mime:
-            text = extract_text_from_csv(data)
-            trades = await ai_extract_trades(text_payload=text)
-        elif name.endswith((".html", ".htm")) or "html" in mime:
-            text = extract_text_from_html(data)
-            trades = await ai_extract_trades(text_payload=text)
-        elif name.endswith((".png", ".jpg", ".jpeg", ".webp")) or mime.startswith("image/"):
-            img_b64 = base64.b64encode(data).decode()
-            trades = await ai_extract_trades(image_b64=img_b64)
-        else:
-            raise HTTPException(status_code=400, detail="Unsupported file type. Use PDF, Excel, CSV or image.")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("extraction failed")
-        raise HTTPException(status_code=500, detail=f"Could not extract trades: {str(e)[:200]}")
-    # normalize: ensure direction lower, default fields
+def _normalize_trades(trades: List[dict]) -> List[dict]:
     cleaned = []
     for t in trades:
         try:
@@ -482,7 +453,68 @@ async def journal_upload(file: UploadFile = File(...), user=Depends(get_current_
             })
         except Exception:
             continue
-    return {"count": len(cleaned), "trades": cleaned}
+    return cleaned
+
+async def _run_extraction_job(job_id: str, name: str, mime: str, data: bytes):
+    """Background worker: parse file + run Claude extraction, store result in job doc."""
+    try:
+        if name.endswith(".pdf") or "pdf" in mime:
+            trades = await ai_extract_trades(text_payload=extract_text_from_pdf(data))
+        elif name.endswith((".xlsx", ".xls")) or "spreadsheet" in mime or "excel" in mime:
+            trades = await ai_extract_trades(text_payload=extract_text_from_excel(data))
+        elif name.endswith(".csv") or "csv" in mime:
+            trades = await ai_extract_trades(text_payload=extract_text_from_csv(data))
+        elif name.endswith((".html", ".htm")) or "html" in mime:
+            trades = await ai_extract_trades(text_payload=extract_text_from_html(data))
+        elif name.endswith((".png", ".jpg", ".jpeg", ".webp")) or mime.startswith("image/"):
+            trades = await ai_extract_trades(image_b64=base64.b64encode(data).decode())
+        else:
+            await db.journal_jobs.update_one({"id": job_id}, {"$set": {
+                "status": "error", "error": "Unsupported file type. Use PDF, Excel, CSV, HTML or image.",
+                "updated_at": now_iso()}})
+            return
+        cleaned = _normalize_trades(trades)
+        await db.journal_jobs.update_one({"id": job_id}, {"$set": {
+            "status": "done", "count": len(cleaned), "trades": cleaned, "updated_at": now_iso()}})
+    except Exception as e:
+        logger.exception("extraction job failed")
+        await db.journal_jobs.update_one({"id": job_id}, {"$set": {
+            "status": "error", "error": f"Could not extract trades: {str(e)[:200]}", "updated_at": now_iso()}})
+
+@api.post("/journal/upload")
+async def journal_upload(file: UploadFile = File(...), user=Depends(get_current_user)):
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 15MB)")
+    name = (file.filename or "").lower()
+    mime = (file.content_type or "").lower()
+    job_id = str(uuid.uuid4())
+    await db.journal_jobs.insert_one({
+        "id": job_id,
+        "user_id": user["id"],
+        "filename": file.filename or "",
+        "status": "processing",
+        "count": 0,
+        "trades": [],
+        "error": None,
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+    })
+    asyncio.create_task(_run_extraction_job(job_id, name, mime, data))
+    return {"job_id": job_id, "status": "processing"}
+
+@api.get("/journal/status/{job_id}")
+async def journal_status(job_id: str, user=Depends(get_current_user)):
+    job = await db.journal_jobs.find_one({"id": job_id, "user_id": user["id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {
+        "job_id": job["id"],
+        "status": job["status"],
+        "count": job.get("count", 0),
+        "trades": job.get("trades", []),
+        "error": job.get("error"),
+    }
 
 @api.post("/journal/confirm")
 async def journal_confirm(body: ConfirmJournalIn, bg: BackgroundTasks, user=Depends(get_current_user)):
