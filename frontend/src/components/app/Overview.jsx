@@ -1,4 +1,7 @@
 import { LineChart, Line, ResponsiveContainer, XAxis, YAxis, Tooltip, BarChart, Bar, Cell } from "recharts";
+import { useEffect, useState } from "react";
+import api from "@/lib/api";
+import TradingDNA from "./TradingDNA";
 
 const StatCard = ({ label, value, mono = true, accent }) => (
   <div className="bg-[#0a0a0a] border border-white/10 p-5">
@@ -24,12 +27,19 @@ const TooltipBox = ({ active, payload }) => {
 };
 
 export default function Overview({ stats, trades }) {
+  const [overrideStats, setOverrideStats] = useState(null);
+  useEffect(() => {
+    api.get("/overrides/stats").then((r) => setOverrideStats(r.data)).catch(() => {});
+  }, [trades.length]);
+
   if (!stats || stats.total_trades === 0) {
     return (
-      <div className="border border-dashed border-white/10 bg-[#0a0a0a] p-16 text-center">
-        <div className="text-xs text-zinc-500 uppercase tracking-widest font-mono mb-3">// No trades yet</div>
-        <h2 className="font-display text-2xl mb-3">Log your first trade.</h2>
-        <p className="text-sm text-zinc-400 max-w-md mx-auto">The AI needs data to find your edge. Head to <span className="text-white">Log Trade</span> and add your last few setups.</p>
+      <div className="space-y-6">
+        <div className="border border-dashed border-white/10 bg-[#0a0a0a] p-16 text-center">
+          <div className="text-xs text-zinc-500 uppercase tracking-widest font-mono mb-3">// No trades yet</div>
+          <h2 className="font-display text-2xl mb-3">Log your first trade — or upload your journal.</h2>
+          <p className="text-sm text-zinc-400 max-w-md mx-auto">The AI needs data to find your edge. Use <span className="text-white">Upload Journal</span> to import your existing history in seconds.</p>
+        </div>
       </div>
     );
   }
@@ -38,6 +48,25 @@ export default function Overview({ stats, trades }) {
 
   return (
     <div className="space-y-6">
+      {/* Trading DNA */}
+      <TradingDNA tradesCount={stats.total_trades} />
+
+      {/* Override stat */}
+      {overrideStats && overrideStats.total_overrides > 0 && (
+        <div className="bg-[#0a0a0a] border border-white/10 p-5 flex items-center justify-between flex-wrap gap-3" data-testid="override-stat">
+          <div>
+            <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono mb-2">// AI Override Scorecard</div>
+            <p className="text-sm text-zinc-300">
+              You ignored the AI <span className="font-mono text-white">{overrideStats.total_overrides}</span> times.
+              {overrideStats.matched > 0 && <> It was right <span className="font-mono text-[#FF3B30]">{overrideStats.ai_was_right}</span> of {overrideStats.matched} measured.</>}
+            </p>
+          </div>
+          <div className="font-mono text-2xl">
+            {overrideStats.matched > 0 ? `${Math.round(100 * overrideStats.ai_was_right / overrideStats.matched)}%` : "—"}
+          </div>
+        </div>
+      )}
+
       {/* Stat row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <StatCard label="Net P&L" value={fmtMoney(stats.total_pnl)} accent={pnlClass(stats.total_pnl)} />

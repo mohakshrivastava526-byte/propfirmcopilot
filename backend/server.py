@@ -1,9 +1,13 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, UploadFile, File, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
+import io
+import json
+import re
+import base64
 import logging
 import uuid
 import jwt
@@ -12,7 +16,9 @@ from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from typing import List, Optional, Literal
 from datetime import datetime, timezone, timedelta
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+import pdfplumber
+import pandas as pd
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -146,7 +152,7 @@ async def me(user=Depends(get_current_user)):
 
 # ---------- Trades Routes ----------
 @api.post("/trades", response_model=TradeOut)
-async def create_trade(body: TradeIn, user=Depends(get_current_user)):
+async def create_trade(body: TradeIn, bg: BackgroundTasks, user=Depends(get_current_user)):
     pnl = compute_pnl(body.pair, body.direction, body.entry_price, body.exit_price, body.lots)
     doc = body.model_dump()
     doc.update({
@@ -157,6 +163,7 @@ async def create_trade(body: TradeIn, user=Depends(get_current_user)):
     })
     await db.trades.insert_one(doc)
     doc.pop("_id", None)
+    bg.add_task(rebuild_profile, user["id"])
     return doc
 
 @api.get("/trades", response_model=List[TradeOut])
@@ -273,8 +280,6 @@ async def ai_patterns(user=Depends(get_current_user)):
     chat = make_chat(f"patterns-{user['id']}", system)
     msg = UserMessage(text=f"Analyze this trader's data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY the JSON. No prose, no markdown.")
     raw = await chat.send_message(msg)
-    import json
-    import re
     text = raw if isinstance(raw, str) else str(raw)
     # extract JSON block
     m = re.search(r"\{[\s\S]*\}", text)
@@ -304,8 +309,6 @@ async def ai_advisor(body: AdvisorIn, user=Depends(get_current_user)):
     )
     chat = make_chat(f"advisor-{user['id']}-{uuid.uuid4()}", system)
     raw = await chat.send_message(UserMessage(text=setup))
-    import json
-    import re
     text = raw if isinstance(raw, str) else str(raw)
     m = re.search(r"\{[\s\S]*\}", text)
     if m:
@@ -319,6 +322,339 @@ async def ai_advisor(body: AdvisorIn, user=Depends(get_current_user)):
 @api.get("/")
 async def root():
     return {"app": "AI Prop Firm Copilot", "status": "ok"}
+
+# =========================================================
+#         JOURNAL UPLOAD + TRADING DNA + AI DECISION
+# =========================================================
+
+class ExtractedTrade(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    traded_at: str
+    day: Optional[str] = ""
+    session: Optional[str] = ""
+    pair: str
+    direction: Literal["long", "short"]
+    entry_price: Optional[float] = 0.0
+    exit_price: Optional[float] = 0.0
+    lots: Optional[float] = 0.0
+    pnl: float
+    rr: Optional[float] = None
+    notes: Optional[str] = ""
+
+class ConfirmJournalIn(BaseModel):
+    trades: List[ExtractedTrade]
+
+class PrecheckIn(BaseModel):
+    pair: str
+    direction: Literal["long", "short"]
+    session: Literal["London", "New York", "Asia", "Overlap"]
+    day: Literal["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    rr: float
+    setup_notes: Optional[str] = ""
+
+class OverrideIn(BaseModel):
+    verdict: Literal["GREEN", "YELLOW", "RED"]
+    pair: str
+    session: str
+    day: str
+
+# ---------- File extraction helpers ----------
+def extract_text_from_pdf(data: bytes) -> str:
+    out = []
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for page in pdf.pages:
+            txt = page.extract_text() or ""
+            out.append(txt)
+            tables = page.extract_tables() or []
+            for tb in tables:
+                for row in tb:
+                    out.append(" | ".join([(c or "") for c in row]))
+    return "\n".join(out)[:30000]
+
+def extract_text_from_excel(data: bytes) -> str:
+    df = pd.read_excel(io.BytesIO(data), sheet_name=None)
+    parts = []
+    for name, sheet in df.items():
+        parts.append(f"### Sheet: {name}")
+        parts.append(sheet.to_csv(index=False))
+    return "\n".join(parts)[:30000]
+
+def extract_text_from_csv(data: bytes) -> str:
+    try:
+        df = pd.read_csv(io.BytesIO(data))
+        return df.to_csv(index=False)[:30000]
+    except Exception:
+        return data.decode("utf-8", errors="ignore")[:30000]
+
+EXTRACT_SYSTEM = (
+    "You are a forex trade journal parser. Extract EVERY trade from the provided journal data. "
+    "For each trade, return: traded_at (ISO YYYY-MM-DD), day (Monday-Sunday), session (London|New York|Asia|Overlap), "
+    "pair (e.g. EURUSD, XAUUSD), direction (long|short), entry_price (float), exit_price (float), lots (float, default 0.1 if missing), "
+    "pnl (float, positive=win, negative=loss, 0=BE), rr (float or null), notes (string). "
+    "Infer day-of-week from date if missing. Infer session from time/context (London=07-12 UTC, NewYork=12-17, Asia=22-06, Overlap=12-15). "
+    "Return ONLY valid JSON: {\"trades\":[...]}. No prose, no markdown fences."
+)
+
+async def ai_extract_trades(text_payload: Optional[str] = None, image_b64: Optional[str] = None) -> List[dict]:
+    chat = make_chat(f"extract-{uuid.uuid4()}", EXTRACT_SYSTEM)
+    if image_b64:
+        msg = UserMessage(
+            text="Extract all trades from this journal screenshot. Return ONLY the JSON.",
+            file_contents=[ImageContent(image_base64=image_b64)],
+        )
+    else:
+        msg = UserMessage(text=f"Extract all trades from this journal data:\n\n{text_payload}\n\nReturn ONLY the JSON.")
+    raw = await chat.send_message(msg)
+    text = raw if isinstance(raw, str) else str(raw)
+    m = re.search(r"\{[\s\S]*\}", text)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(0))
+        return data.get("trades", []) if isinstance(data, dict) else []
+    except Exception:
+        return []
+
+@api.post("/journal/upload")
+async def journal_upload(file: UploadFile = File(...), user=Depends(get_current_user)):
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 15MB)")
+    name = (file.filename or "").lower()
+    mime = (file.content_type or "").lower()
+    try:
+        if name.endswith(".pdf") or "pdf" in mime:
+            text = extract_text_from_pdf(data)
+            trades = await ai_extract_trades(text_payload=text)
+        elif name.endswith((".xlsx", ".xls")) or "spreadsheet" in mime or "excel" in mime:
+            text = extract_text_from_excel(data)
+            trades = await ai_extract_trades(text_payload=text)
+        elif name.endswith(".csv") or "csv" in mime:
+            text = extract_text_from_csv(data)
+            trades = await ai_extract_trades(text_payload=text)
+        elif name.endswith((".png", ".jpg", ".jpeg", ".webp")) or mime.startswith("image/"):
+            img_b64 = base64.b64encode(data).decode()
+            trades = await ai_extract_trades(image_b64=img_b64)
+        else:
+            raise HTTPException(status_code=400, detail="Unsupported file type. Use PDF, Excel, CSV or image.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("extraction failed")
+        raise HTTPException(status_code=500, detail=f"Could not extract trades: {str(e)[:200]}")
+    # normalize: ensure direction lower, default fields
+    cleaned = []
+    for t in trades:
+        try:
+            if not t.get("pair") or "pnl" not in t:
+                continue
+            cleaned.append({
+                "traded_at": str(t.get("traded_at", ""))[:10],
+                "day": str(t.get("day", "")).strip(),
+                "session": str(t.get("session", "")).strip(),
+                "pair": str(t["pair"]).upper().strip(),
+                "direction": str(t.get("direction", "long")).lower(),
+                "entry_price": float(t.get("entry_price") or 0),
+                "exit_price": float(t.get("exit_price") or 0),
+                "lots": float(t.get("lots") or 0.1),
+                "pnl": float(t.get("pnl") or 0),
+                "rr": float(t["rr"]) if t.get("rr") not in (None, "", "null") else None,
+                "notes": str(t.get("notes") or ""),
+            })
+        except Exception:
+            continue
+    return {"count": len(cleaned), "trades": cleaned}
+
+@api.post("/journal/confirm")
+async def journal_confirm(body: ConfirmJournalIn, bg: BackgroundTasks, user=Depends(get_current_user)):
+    docs = []
+    valid_sessions = {"London", "New York", "Asia", "Overlap"}
+    valid_days = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
+    for t in body.trades:
+        session = t.session if t.session in valid_sessions else "London"
+        day = t.day if t.day in valid_days else "Monday"
+        try:
+            iso = datetime.fromisoformat(t.traded_at[:10]).replace(tzinfo=timezone.utc).isoformat()
+        except Exception:
+            iso = now_iso()
+        docs.append({
+            "id": str(uuid.uuid4()),
+            "user_id": user["id"],
+            "traded_at": iso,
+            "day": day,
+            "session": session,
+            "pair": t.pair.upper(),
+            "direction": t.direction,
+            "entry_price": t.entry_price or 0.0,
+            "exit_price": t.exit_price or 0.0,
+            "lots": t.lots or 0.1,
+            "pnl": float(t.pnl),
+            "rr": t.rr,
+            "notes": t.notes or "",
+            "created_at": now_iso(),
+            "imported": True,
+        })
+    if docs:
+        await db.trades.insert_many(docs)
+    bg.add_task(rebuild_profile, user["id"])
+    return {"inserted": len(docs)}
+
+# ---------- Trading DNA Profile ----------
+async def rebuild_profile(user_id: str):
+    try:
+        trades = await db.trades.find({"user_id": user_id}, {"_id": 0}).to_list(5000)
+        if len(trades) < 3:
+            return
+        stats = build_stats(trades)
+        system = (
+            "You are an elite forex trading psychologist + quant analyst. "
+            "Given a trader's complete journal, generate their TRADING DNA profile. "
+            "Be specific, use real numbers from the data, be honest. "
+            "Return ONLY valid JSON: "
+            "{\"personality_type\":\"e.g. Patient Sniper / Emotional Overtrader / Disciplined Scalper\","
+            "\"risk_profile\":\"low|medium|high\","
+            "\"best_day\":\"...\",\"worst_day\":\"...\",\"best_session\":\"...\",\"worst_session\":\"...\","
+            "\"best_pair\":\"...\",\"worst_pair\":\"...\",\"avg_rr\":number,"
+            "\"emotional_patterns\":[\"e.g. 67% loss rate on trades within 1 day of a loss\"],"
+            "\"losing_habits\":[\"...\"],\"strengths\":[\"...\"],"
+            "\"personal_rules\":[\"3 specific actionable rules\"],"
+            "\"summary\":\"2-3 sentence personalized report\"}"
+        )
+        chat = make_chat(f"profile-{user_id}", system)
+        raw = await chat.send_message(UserMessage(text=f"Build the Trading DNA from this data:\n\n{trades_summary_text(trades, stats)}\n\nReturn ONLY JSON."))
+        text = raw if isinstance(raw, str) else str(raw)
+        m = re.search(r"\{[\s\S]*\}", text)
+        if not m:
+            return
+        profile = json.loads(m.group(0))
+        profile["user_id"] = user_id
+        profile["updated_at"] = now_iso()
+        profile["trade_count_at_build"] = len(trades)
+        await db.profiles.update_one({"user_id": user_id}, {"$set": profile}, upsert=True)
+    except Exception:
+        logger.exception("rebuild_profile failed")
+
+@api.post("/profile/build")
+async def profile_build(user=Depends(get_current_user)):
+    await rebuild_profile(user["id"])
+    prof = await db.profiles.find_one({"user_id": user["id"]}, {"_id": 0})
+    if not prof:
+        return {"profile": None, "message": "Need at least 3 trades to build profile."}
+    return {"profile": prof}
+
+@api.get("/profile")
+async def profile_get(user=Depends(get_current_user)):
+    prof = await db.profiles.find_one({"user_id": user["id"]}, {"_id": 0})
+    return {"profile": prof}
+
+# ---------- AI Pre-trade Decision (Green/Yellow/Red) ----------
+@api.post("/ai/precheck")
+async def ai_precheck(body: PrecheckIn, user=Depends(get_current_user)):
+    trades = await db.trades.find({"user_id": user["id"]}, {"_id": 0}).sort("traded_at", -1).to_list(5000)
+    stats = build_stats(trades)
+    profile = await db.profiles.find_one({"user_id": user["id"]}, {"_id": 0})
+
+    # Quick deterministic conditional-stat lookup so AI has anchored data
+    same_pair = [t for t in trades if t["pair"] == body.pair.upper()]
+    same_session = [t for t in trades if t["session"] == body.session]
+    same_day = [t for t in trades if t["day"] == body.day]
+    same_combo = [t for t in trades if t["pair"] == body.pair.upper() and t["session"] == body.session and t["day"] == body.day]
+
+    def winrate(arr):
+        if not arr:
+            return None
+        w = sum(1 for x in arr if x["pnl"] > 0)
+        return round(100 * w / len(arr), 1)
+
+    # Recent losing streak detection
+    losing_streak = 0
+    for t in trades[:10]:
+        if t["pnl"] < 0:
+            losing_streak += 1
+        else:
+            break
+
+    facts = {
+        "pair_winrate": winrate(same_pair), "pair_n": len(same_pair),
+        "session_winrate": winrate(same_session), "session_n": len(same_session),
+        "day_winrate": winrate(same_day), "day_n": len(same_day),
+        "combo_winrate": winrate(same_combo), "combo_n": len(same_combo),
+        "overall_winrate": stats.get("win_rate", 0),
+        "current_losing_streak": losing_streak,
+    }
+
+    system = (
+        "You are a forex prop firm AI co-pilot. Given a trader's PROPOSED setup, their historical stats, "
+        "and conditional win rates, return a traffic-light verdict: GREEN (take), YELLOW (caution), RED (stop). "
+        "Rules of thumb: GREEN if pair/session/day winrates are clearly above overall winrate (n>=3). "
+        "YELLOW if winrate near overall or sample size thin. RED if winrate clearly below overall, OR losing streak >= 2 AND historically poor recovery, OR pair-session-day combo win rate < 40%. "
+        "Cite SPECIFIC numbers from the facts. Be decisive. "
+        "Return ONLY valid JSON: "
+        "{\"verdict\":\"GREEN|YELLOW|RED\",\"headline\":\"one short sentence\","
+        "\"reasoning\":\"2-3 sentences citing exact numbers\","
+        "\"historical_winrate\":\"e.g. 42% (n=12)\","
+        "\"recommendation\":\"specific action\",\"confidence\":0-100}"
+    )
+    payload = (
+        f"PROPOSED: {body.pair} {body.direction} {body.session} {body.day} RR={body.rr} notes={body.setup_notes or 'n/a'}\n"
+        f"FACTS: {json.dumps(facts)}\n"
+        f"PROFILE: {json.dumps({k: profile.get(k) for k in ('personality_type','risk_profile','losing_habits','strengths')}) if profile else 'n/a'}\n"
+        f"OVERALL STATS: PF={stats.get('profit_factor')} winrate={stats.get('win_rate')}% trades={stats.get('total_trades')}\n"
+        "Return ONLY JSON."
+    )
+    chat = make_chat(f"precheck-{user['id']}-{uuid.uuid4()}", system)
+    raw = await chat.send_message(UserMessage(text=payload))
+    text = raw if isinstance(raw, str) else str(raw)
+    m = re.search(r"\{[\s\S]*\}", text)
+    if m:
+        try:
+            out = json.loads(m.group(0))
+            out["facts"] = facts
+            return out
+        except Exception:
+            pass
+    return {"verdict": "YELLOW", "headline": "Insufficient data", "reasoning": text[:300], "historical_winrate": "n/a", "recommendation": "Trade small.", "confidence": 30, "facts": facts}
+
+@api.post("/overrides")
+async def log_override(body: OverrideIn, user=Depends(get_current_user)):
+    await db.overrides.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "verdict": body.verdict,
+        "pair": body.pair,
+        "session": body.session,
+        "day": body.day,
+        "created_at": now_iso(),
+        "trade_id": None,
+        "outcome": None,  # set after a follow-up trade evaluates this
+    })
+    return {"ok": True}
+
+@api.get("/overrides/stats")
+async def override_stats(user=Depends(get_current_user)):
+    overrides = await db.overrides.find({"user_id": user["id"]}, {"_id": 0}).to_list(1000)
+    # Compute "AI was right N times" by matching each RED/YELLOW override to the user's
+    # next trade on the SAME pair/session/day — if that trade lost, AI was right.
+    trades = await db.trades.find({"user_id": user["id"]}, {"_id": 0}).sort("traded_at", 1).to_list(5000)
+    ai_correct = 0
+    matched = 0
+    for ov in overrides:
+        if ov["verdict"] == "GREEN":
+            continue
+        ts = [t for t in trades if t["created_at"] > ov["created_at"]
+              and t["pair"] == ov["pair"] and t["session"] == ov["session"] and t["day"] == ov["day"]]
+        if not ts:
+            continue
+        matched += 1
+        if ts[0]["pnl"] <= 0:
+            ai_correct += 1
+    return {
+        "total_overrides": len([o for o in overrides if o["verdict"] != "GREEN"]),
+        "matched": matched,
+        "ai_was_right": ai_correct,
+    }
+
+# ---------- Auto-rebuild on trade create ----------
 
 app.include_router(api)
 app.add_middleware(

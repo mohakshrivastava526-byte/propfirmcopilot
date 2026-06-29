@@ -2,6 +2,7 @@ import { useState } from "react";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { Save } from "lucide-react";
+import PreTradeModal from "./PreTradeModal";
 
 const PAIRS = ["EURUSD","GBPUSD","USDJPY","AUDUSD","USDCAD","USDCHF","NZDUSD","EURJPY","EURGBP","GBPJPY","EURNZD","GBPCAD","NZDCAD","CADCHF","CADJPY","NZDJPY","AUDCAD","XAUUSD"];
 const SESSIONS = ["London","New York","Asia","Overlap"];
@@ -52,6 +53,8 @@ export default function TradeLogger({ onCreated, onDone }) {
     notes: "",
   });
   const [submitting, setSubmitting] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [pendingPayload, setPendingPayload] = useState(null);
 
   const set = (k, v) => setForm((f) => {
     const next = { ...f, [k]: v };
@@ -59,18 +62,9 @@ export default function TradeLogger({ onCreated, onDone }) {
     return next;
   });
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const actuallySave = async (payload) => {
     setSubmitting(true);
     try {
-      const payload = {
-        ...form,
-        entry_price: parseFloat(form.entry_price),
-        exit_price: parseFloat(form.exit_price),
-        lots: parseFloat(form.lots),
-        rr: form.rr ? parseFloat(form.rr) : null,
-        traded_at: new Date(form.traded_at).toISOString(),
-      };
       await api.post("/trades", payload);
       toast.success("Trade logged");
       onCreated && (await onCreated());
@@ -80,6 +74,41 @@ export default function TradeLogger({ onCreated, onDone }) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const payload = {
+      ...form,
+      entry_price: parseFloat(form.entry_price),
+      exit_price: parseFloat(form.exit_price),
+      lots: parseFloat(form.lots),
+      rr: form.rr ? parseFloat(form.rr) : null,
+      traded_at: new Date(form.traded_at).toISOString(),
+    };
+    setPendingPayload(payload);
+    setModalOpen(true);
+  };
+
+  const onSkip = () => {
+    setModalOpen(false);
+    setPendingPayload(null);
+    toast.message("Skipped. Discipline > FOMO.");
+  };
+
+  const onOverride = async (verdict) => {
+    setModalOpen(false);
+    if (pendingPayload && verdict !== "GREEN") {
+      try {
+        await api.post("/overrides", {
+          verdict, pair: pendingPayload.pair, session: pendingPayload.session, day: pendingPayload.day,
+        });
+      } catch (_e) {
+        // override logging is best-effort
+      }
+    }
+    if (pendingPayload) await actuallySave(pendingPayload);
+    setPendingPayload(null);
   };
 
   return (
@@ -113,11 +142,21 @@ export default function TradeLogger({ onCreated, onDone }) {
             disabled={submitting} type="submit"
             className="bg-white text-black rounded-sm px-6 py-2.5 text-sm font-medium flex items-center gap-2 hover:-translate-y-[1px] transition-transform disabled:opacity-50"
           >
-            <Save size={14} /> {submitting ? "Saving..." : "Save trade"}
+            <Save size={14} /> {submitting ? "Saving..." : "Check & save"}
           </button>
-          <span className="text-xs text-zinc-500 font-mono">P&L is auto-calculated from entry, exit, lots and direction.</span>
+          <span className="text-xs text-zinc-500 font-mono">AI will check your edge before saving.</span>
         </div>
       </form>
+      <PreTradeModal
+        open={modalOpen}
+        setup={pendingPayload ? {
+          pair: pendingPayload.pair, direction: pendingPayload.direction,
+          session: pendingPayload.session, day: pendingPayload.day,
+          rr: pendingPayload.rr || 1.5, setup_notes: pendingPayload.notes || "",
+        } : null}
+        onSkip={onSkip}
+        onOverride={onOverride}
+      />
     </div>
   );
 }
