@@ -460,7 +460,6 @@ async def ai_advisor(body: AdvisorIn, user=Depends(get_current_user)):
         f"Pair: {body.pair}\nDirection: {body.direction}\nSession: {body.session}\nDay: {body.day}\nRR target: {body.rr}\nNotes: {body.setup_notes or 'n/a'}\n\n"
         f"TRADER HISTORY:\n{context}\n\nReturn ONLY JSON."
     )
-    chat = make_chat(f"advisor-{user['id']}-{uuid.uuid4()}", system)
     raw = await groq_complete(system, setup)
     text = raw if isinstance(raw, str) else str(raw)
     m = re.search(r"\{[\s\S]*\}", text)
