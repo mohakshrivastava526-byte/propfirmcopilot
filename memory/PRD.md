@@ -59,3 +59,10 @@ Build a trade journal SaaS for forex prop firm challengers (brand: @traderskom /
 ## Implemented (v3.2 — 2026-02 — AI Recap Generator)
 - Backend POST /api/ai/recap takes start/end date range + platform (twitter/instagram/telegram) + tone (honest/hype/educational) and returns Claude-written caption with real stats. NEVER fabricates numbers.
 - Frontend new "Recap" tab with date pickers, platform/tone pills, generate button, copy-to-clipboard, footer stats (trades, win rate, P&L).
+
+## Implemented (v3.3 — 2026-06 — Async Journal Upload [P0 fix])
+- Fixed Cloudflare 524 timeout on Journal Upload. Synchronous Claude extraction (>100s) exceeded the 100s proxy limit for real PDFs/CSVs.
+- Backend: POST /api/journal/upload now creates a `journal_jobs` doc, returns {job_id, status:'processing'} instantly, and runs extraction via asyncio.create_task in `_run_extraction_job`. New GET /api/journal/status/{job_id} returns processing|done|error + trades.
+- Frontend (JournalUpload.jsx): handleFile posts upload, then pollJob() polls /journal/status every 2.5s (5min cap) showing the loading state until done/error.
+- Verified end-to-end (testing iteration_5): real ~2MB PDF -> 50 trades in ~100s, no 524, import + DNA rebuild OK. Same async path fixes the CSV case.
+- Known TODOs (non-blocking): single-worker assumption for in-flight jobs; status endpoint returns full trades on every poll (egress); server.py >700 lines (split into routers).
