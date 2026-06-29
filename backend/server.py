@@ -11,6 +11,7 @@ import re
 import base64
 import logging
 import uuid
+import math
 import jwt
 import bcrypt
 from pathlib import Path
@@ -91,6 +92,7 @@ class TradeIn(BaseModel):
     day: Literal["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     rr: Optional[float] = None
     notes: Optional[str] = ""
+    challenge_id: Optional[str] = None
 
 class TradeOut(TradeIn):
     id: str
@@ -152,7 +154,32 @@ async def login(body: LoginIn):
 async def me(user=Depends(get_current_user)):
     return user
 
+# ---------- Waitlist (public) ----------
+class WaitlistIn(BaseModel):
+    email: EmailStr
+
+@api.post("/waitlist")
+async def join_waitlist(body: WaitlistIn):
+    email = body.email.lower().strip()
+    existing = await db.waitlist.find_one({"email": email})
+    if not existing:
+        await db.waitlist.insert_one({"id": str(uuid.uuid4()), "email": email, "created_at": now_iso()})
+    return {"ok": True, "message": "You're on the list. Watch @traderskom for launch updates."}
+
 # ---------- Trades Routes ----------
+async def _challenge_trade_query(user_id: str, challenge_id: Optional[str]) -> dict:
+    """Scope trades to a challenge: trades tagged to it, plus legacy untagged trades from its start date."""
+    if not challenge_id:
+        return {"user_id": user_id}
+    ch = await db.challenges.find_one({"id": challenge_id, "user_id": user_id}, {"_id": 0})
+    if not ch:
+        return {"user_id": user_id}
+    start = ch["start_date"][:10]
+    return {"user_id": user_id, "$or": [
+        {"challenge_id": challenge_id},
+        {"challenge_id": None, "traded_at": {"$gte": start}},
+    ]}
+
 @api.post("/trades", response_model=TradeOut)
 async def create_trade(body: TradeIn, bg: BackgroundTasks, user=Depends(get_current_user)):
     pnl = compute_pnl(body.pair, body.direction, body.entry_price, body.exit_price, body.lots)
@@ -169,8 +196,9 @@ async def create_trade(body: TradeIn, bg: BackgroundTasks, user=Depends(get_curr
     return doc
 
 @api.get("/trades", response_model=List[TradeOut])
-async def list_trades(user=Depends(get_current_user)):
-    cur = db.trades.find({"user_id": user["id"]}, {"_id": 0}).sort("traded_at", -1)
+async def list_trades(challenge_id: Optional[str] = None, user=Depends(get_current_user)):
+    q = await _challenge_trade_query(user["id"], challenge_id)
+    cur = db.trades.find(q, {"_id": 0}).sort("traded_at", -1)
     return await cur.to_list(1000)
 
 @api.delete("/trades/{trade_id}")
@@ -233,8 +261,9 @@ def build_stats(trades: List[dict]) -> dict:
     }
 
 @api.get("/stats")
-async def get_stats(user=Depends(get_current_user)):
-    trades = await db.trades.find({"user_id": user["id"]}, {"_id": 0}).to_list(5000)
+async def get_stats(challenge_id: Optional[str] = None, user=Depends(get_current_user)):
+    q = await _challenge_trade_query(user["id"], challenge_id)
+    trades = await db.trades.find(q, {"_id": 0}).to_list(5000)
     return build_stats(trades)
 
 # ---------- AI Service ----------
@@ -728,8 +757,6 @@ class ChallengeIn(BaseModel):
 
 @api.post("/challenges")
 async def create_challenge(body: ChallengeIn, user=Depends(get_current_user)):
-    # Deactivate previous active challenges (only one active at a time)
-    await db.challenges.update_many({"user_id": user["id"], "active": True}, {"$set": {"active": False}})
     doc = body.model_dump()
     doc.update({
         "id": str(uuid.uuid4()),
@@ -755,11 +782,22 @@ async def delete_challenge(cid: str, user=Depends(get_current_user)):
 
 @api.get("/challenges/active/progress")
 async def challenge_progress(user=Depends(get_current_user)):
-    ch = await db.challenges.find_one({"user_id": user["id"], "active": True}, {"_id": 0})
+    ch = await db.challenges.find_one({"user_id": user["id"], "active": True}, {"_id": 0}, sort=[("created_at", -1)])
     if not ch:
         return {"challenge": None}
+    return await _compute_challenge_progress(ch, user["id"])
+
+@api.get("/challenges/{cid}/progress")
+async def challenge_progress_by_id(cid: str, user=Depends(get_current_user)):
+    ch = await db.challenges.find_one({"id": cid, "user_id": user["id"]}, {"_id": 0})
+    if not ch:
+        return {"challenge": None}
+    return await _compute_challenge_progress(ch, user["id"])
+
+async def _compute_challenge_progress(ch: dict, user_id: str):
     start = ch["start_date"][:10]
-    trades = await db.trades.find({"user_id": user["id"], "traded_at": {"$gte": start}}, {"_id": 0}).sort("traded_at", 1).to_list(5000)
+    q = await _challenge_trade_query(user_id, ch["id"])
+    trades = await db.trades.find(q, {"_id": 0}).sort("traded_at", 1).to_list(5000)
     account = ch["account_size"]
     daily_limit_usd = account * ch["daily_loss_limit_pct"] / 100
     max_dd_usd = account * ch["max_drawdown_pct"] / 100
@@ -812,16 +850,40 @@ async def challenge_progress(user=Depends(get_current_user)):
         days_elapsed = 0
     days_remaining = max(0, ch["total_days"] - days_elapsed)
 
-    # Simple pass probability: blend of progress, dd headroom, days remaining
+    # Pass probability: blend of progress, dd headroom, daily safety, win rate, days pressure
     headroom = max(0, 100 - dd_used_pct)
     daily_safety = max(0, 100 - today_used_pct)
     progress_score = min(100, max(0, progress_pct))
+    wins = sum(1 for t in trades if t["pnl"] > 0)
+    win_rate = round(100 * wins / len(trades), 1) if trades else 0
     if status_v == "passed":
         pass_prob = 100
     elif status_v == "failed":
         pass_prob = 0
     else:
-        pass_prob = round(0.5 * progress_score + 0.3 * headroom + 0.2 * daily_safety, 1)
+        pass_prob = round(0.40 * progress_score + 0.25 * headroom + 0.15 * daily_safety + 0.20 * win_rate, 1)
+        pass_prob = max(0, min(100, pass_prob))
+
+    # Pace explanation
+    remaining_target = target_usd - cumulative
+    if status_v == "passed":
+        pace = "Target reached. Hold discipline through your remaining days to lock the pass."
+    elif status_v == "failed":
+        pace = "Challenge breached. Treat this as a debrief and reset on a fresh account."
+    elif len(days_traded_set) == 0:
+        pace = "Log a few trades and the AI will project your pace to target."
+    else:
+        avg_daily = cumulative / len(days_traded_set)
+        if avg_daily <= 0:
+            pace = "Your daily average is negative right now — tighten risk before chasing the target."
+        elif remaining_target <= 0:
+            pace = "You've cleared the profit target. Protect it."
+        else:
+            days_needed = math.ceil(remaining_target / avg_daily)
+            if days_needed > days_remaining and days_remaining > 0:
+                pace = f"At your current pace you won't reach the target before the deadline — you need bigger green days, not more of the same."
+            else:
+                pace = f"At your current pace you'll hit the profit target in {days_needed} more trading day{'s' if days_needed != 1 else ''}."
 
     return {
         "challenge": ch,
@@ -835,6 +897,7 @@ async def challenge_progress(user=Depends(get_current_user)):
             "today_used_pct": today_used_pct,
             "today_pnl": round(today_pnl, 2),
             "worst_day_pnl": round(worst_day_pnl, 2),
+            "win_rate": win_rate,
             "days_traded": len(days_traded_set),
             "days_elapsed": days_elapsed,
             "days_remaining": days_remaining,
@@ -842,6 +905,7 @@ async def challenge_progress(user=Depends(get_current_user)):
             "breached_daily": breached_daily,
             "breached_max_dd": breached_max_dd,
             "pass_probability": pass_prob,
+            "pace_explanation": pace,
         }
     }
 

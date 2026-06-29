@@ -1,0 +1,53 @@
+{
+  "summary": "End-to-end test of Group A (waitlist + multi-challenge + pass-probability). 9/9 pytest backend tests PASSED. Frontend verified via Playwright against the public REACT_APP_BACKEND_URL: /waitlist page renders hero+breach widget, submits email and shows 'You're on the list' + @traderskom; dashboard renders challenge-switcher with 3 active challenges + 'All challenges', the prominent Pass Probability card on Overview (value 49%, yellow tier, pace sentence), and the Challenge tab shows clickable challenge-list with challenge-pass-probability rendered (48.6%) and the pace line. Log Trade form still renders all fields. Regression flows look intact.",
+  "tested_scope": ["backend", "frontend", "integration"],
+  "passed": [
+    "POST /api/waitlist with valid email -> 200, body.ok=true, message contains '@traderskom'",
+    "POST /api/waitlist dedupes same email (2nd POST still 200, no duplicate created)",
+    "POST /api/waitlist with 'not-an-email' -> 422",
+    "POST /api/waitlist works without Authorization header (public)",
+    "POST /api/challenges twice -> both rows have active:true, list_challenges returns BOTH active (no auto-deactivation of older challenge)",
+    "GET /api/challenges/{cid}/progress -> metrics include pass_probability (0-100), win_rate, pace_explanation (non-empty string)",
+    "GET /api/challenges/active/progress -> returns most-recent active challenge",
+    "GET /api/trades?challenge_id={cid} returns the newly-tagged trade; GET /api/stats?challenge_id={cid} reflects it (total_trades >= 1)",
+    "Frontend /waitlist (no auth): hero-cta, breach-widget, waitlist-email-input, waitlist-submit-button, waitlist-success all present; success state text matches contract",
+    "Frontend /app dashboard (test@copilot.dev/test1234): challenge-switcher renders with 'All challenges' + 3 active challenges (FXIFY $50k, FTMO $100k x2)",
+    "Frontend Overview: pass-probability-card value='49%', pace-explanation reads 'At your current pace you won't reach the target before the deadline — you need bigger green days, not more of the same.' (yellow tier as 49% is in 35-64 band)",
+    "Frontend Overview: switching switcher to FXIFY · $50k still shows pass-probability-card (value unchanged 49% because FXIFY happens to be most-recent active)",
+    "Frontend Challenge tab: challenge-list visible, 4 challenge-select-{id} buttons; clicking first -> challenge-pass-probability shows '48.6%' with pace line",
+    "Frontend Log Trade tab: form renders with all fields (date, pair, direction, session, day, lots, entry/exit, RR, notes) + 'Check & save' button",
+    "pytest backend/tests/test_group_a.py: 9/9 PASSED in 1.96s"
+  ],
+  "failed": [],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard header", "issues": ["React hydration warning emitted from the challenge-switcher: 'In HTML, <span> cannot be a child of <option>'. The <span> wrappers are injected by the Emergent visual-editor instrumentation (data-ve-dynamic / x-component attributes), not by Dashboard.jsx source. Cosmetic only — the <select> still works, options render and value changes propagate. Recommend the visual-editor team avoid wrapping option children, OR Dashboard.jsx could use an explicit text-only option to suppress (current code already uses {c.firm_name} · {fmtSize(...)} which is fine in production builds without the instrumentation)."]},
+      {"screen": "Overview / Trading DNA", "issues": ["Recharts 'width(-1) height(-1)' console warnings still emitted on initial render (pre-existing from iteration_5/6, charts render correctly)."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_group_a.py",
+    "/app/test_reports/pytest/group_a_iter7.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 1075 lines (>700 guideline). The new endpoints (POST /waitlist, /challenges/{cid}/progress, _compute_challenge_progress) compound the bloat — recommend splitting into routers/auth.py, routers/challenges.py, routers/journal.py, routers/ai.py, routers/waitlist.py.",
+    "POST /api/waitlist returns the SAME 200 response whether the email is new or a duplicate. This is fine for marketing UX but the API gives no signal back. Consider returning {ok:true, already_subscribed:true|false} so analytics can dedupe.",
+    "_challenge_trade_query falls back to {user_id} (NO challenge scoping) when the challenge_id doesn't belong to the user. That silently leaks the user's full trade set under a wrong id — should probably 404 or return an empty result instead.",
+    "POST /api/challenges no longer sets active=False on prior challenges (multi-challenge by design). The challenges collection has no compound index on (user_id, active) and now multiple active rows per user — add an index on {user_id:1, active:1, created_at:-1} since /challenges/active/progress sorts by created_at on every dashboard load.",
+    "Dashboard.jsx challenge-switcher only renders when challenges.length > 0. When the user has 0 active challenges the user has no way to access an inactive/passed/failed challenge from the header. Consider always rendering the switcher (with a 'Create challenge →' CTA when empty).",
+    "Pass-probability blend formula (0.40*progress + 0.25*headroom + 0.15*daily_safety + 0.20*win_rate) gives the same 49% for an account with 60 trades and ~$211 net P&L against a $5k target — feels low-resolution. Worth tuning weights or adding a momentum term once more data is logged.",
+    "Waitlist.jsx unused state: `fired` ref is set but never read (line 28, 53). Dead code — remove or wire to analytics fire-once event."
+  ],
+  "updated_files": ["/app/backend/tests/test_group_a.py"],
+  "success_rate": {"backend": "100% (9/9 pytest)", "frontend": "100% on Group A flows tested"},
+  "test_credentials": "test@copilot.dev / test1234 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Test created 2 TEST_FTMO challenges + 1 scoped trade, all cleaned up at end. Waitlist test emails (test_*, dedupe_*, noauth_*) remain in db.waitlist — harmless and dedupe-safe.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Group A backend tests live at /app/backend/tests/test_group_a.py — run with `pytest backend/tests/test_group_a.py -o addopts='' --tb=short`. Real account already has 3 active challenges (FXIFY $50k, FTMO $100k x2) plus 60 logged trades; pass_probability is currently 49% (yellow tier) which is convenient for visual regression. The hydration <span>-in-<option> warning is environmental (visual editor instrumentation), not a real bug. Group B (Stripe paywall, two-tab X/IG recap) is NOT built yet — do not test.",
+  "rca of the issue": "N/A — feature acceptance test, no regressions found."
+}

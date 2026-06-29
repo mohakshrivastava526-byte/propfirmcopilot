@@ -33,23 +33,47 @@ export default function Dashboard() {
   const [trades, setTrades] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
-  useBreachAlert(true);
+  const [challenges, setChallenges] = useState([]);
+  const [selectedChallengeId, setSelectedChallengeId] = useState(
+    () => localStorage.getItem("copilot_selected_challenge") || ""
+  );
+  useBreachAlert(true, selectedChallengeId);
 
   const refresh = useCallback(async () => {
     try {
-      const [t, s] = await Promise.all([api.get("/trades"), api.get("/stats")]);
+      const params = selectedChallengeId ? { challenge_id: selectedChallengeId } : {};
+      const [t, s, c] = await Promise.all([
+        api.get("/trades", { params }),
+        api.get("/stats", { params }),
+        api.get("/challenges"),
+      ]);
       setTrades(t.data);
       setStats(s.data);
+      const active = c.data.filter((x) => x.active);
+      setChallenges(active);
+      // if the selected challenge is gone, clear it
+      if (selectedChallengeId && !active.some((x) => x.id === selectedChallengeId)) {
+        setSelectedChallengeId("");
+        localStorage.removeItem("copilot_selected_challenge");
+      }
     } catch (e) {
       toast.error("Failed to load data");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedChallengeId]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
+  const onSelectChallenge = (id) => {
+    setSelectedChallengeId(id);
+    if (id) localStorage.setItem("copilot_selected_challenge", id);
+    else localStorage.removeItem("copilot_selected_challenge");
+  };
+
   const onLogout = () => { logout(); navigate("/"); };
+
+  const fmtSize = (n) => `$${(n >= 1000 ? `${Math.round(n / 1000)}k` : n)}`;
 
   return (
     <div className="min-h-screen bg-[#050505] text-white">
@@ -60,6 +84,20 @@ export default function Dashboard() {
             COPILOT<span className="text-[#00E676]">.</span>
           </Link>
           <div className="flex items-center gap-4">
+            {challenges.length > 0 && (
+              <select
+                data-testid="challenge-switcher"
+                value={selectedChallengeId}
+                onChange={(e) => onSelectChallenge(e.target.value)}
+                className="bg-[#0a0a0a] border border-white/15 rounded-sm px-3 py-1.5 text-xs font-mono text-zinc-300 focus:outline-none focus:border-[#00E676] max-w-[220px]"
+                title="Active challenge"
+              >
+                <option value="">All challenges</option>
+                {challenges.map((c) => (
+                  <option key={c.id} value={c.id}>{c.firm_name} · {fmtSize(c.account_size)}</option>
+                ))}
+              </select>
+            )}
             <div className="text-xs text-zinc-500 font-mono uppercase tracking-widest hidden sm:block">
               {user?.name}
             </div>
@@ -98,10 +136,10 @@ export default function Dashboard() {
           <div className="text-zinc-500 font-mono text-xs uppercase tracking-widest">Loading...</div>
         ) : (
           <>
-            {tab === "overview" && <Overview stats={stats} trades={trades} />}
-            {tab === "challenge" && <ChallengeTracker />}
+            {tab === "overview" && <Overview stats={stats} trades={trades} challengeId={selectedChallengeId} />}
+            {tab === "challenge" && <ChallengeTracker selectedChallengeId={selectedChallengeId} onSelect={onSelectChallenge} onChanged={refresh} />}
             {tab === "upload" && <JournalUpload onImported={() => { refresh(); setTab("overview"); }} />}
-            {tab === "log" && <TradeLogger onCreated={refresh} onDone={() => setTab("trades")} />}
+            {tab === "log" && <TradeLogger challengeId={selectedChallengeId} onCreated={refresh} onDone={() => setTab("trades")} />}
             {tab === "trades" && <TradesTable trades={trades} onChanged={refresh} />}
             {tab === "insights" && <AIInsights trades={trades} />}
             {tab === "advisor" && <TradeAdvisor stats={stats} />}

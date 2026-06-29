@@ -33,7 +33,7 @@ const fire = (title, body, urgency) => {
   }
 };
 
-export default function useBreachAlert(enabled = true) {
+export default function useBreachAlert(enabled = true, challengeId = "") {
   const lastFired = useRef({});
 
   useEffect(() => {
@@ -41,7 +41,8 @@ export default function useBreachAlert(enabled = true) {
     let cancelled = false;
     const check = async () => {
       try {
-        const { data } = await api.get("/challenges/active/progress");
+        const url = challengeId ? `/challenges/${challengeId}/progress` : "/challenges/active/progress";
+        const { data } = await api.get(url);
         if (cancelled || !data?.metrics) return;
         const m = data.metrics;
         const used = m.today_used_pct || 0;
@@ -65,5 +66,5 @@ export default function useBreachAlert(enabled = true) {
     check();
     const id = setInterval(check, 60000);
     return () => { cancelled = true; clearInterval(id); };
-  }, [enabled]);
+  }, [enabled, challengeId]);
 }

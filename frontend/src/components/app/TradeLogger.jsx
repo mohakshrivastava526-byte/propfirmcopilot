@@ -39,7 +39,7 @@ const dayFromDate = (iso) => {
   return ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][d.getUTCDay()];
 };
 
-export default function TradeLogger({ onCreated, onDone }) {
+export default function TradeLogger({ onCreated, onDone, challengeId }) {
   const [form, setForm] = useState({
     traded_at: todayISO(),
     pair: "EURUSD",
@@ -85,6 +85,7 @@ export default function TradeLogger({ onCreated, onDone }) {
       lots: parseFloat(form.lots),
       rr: form.rr ? parseFloat(form.rr) : null,
       traded_at: new Date(form.traded_at).toISOString(),
+      challenge_id: challengeId || null,
     };
     setPendingPayload(payload);
     setModalOpen(true);

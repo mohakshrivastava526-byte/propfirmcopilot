@@ -26,11 +26,16 @@ const TooltipBox = ({ active, payload }) => {
   );
 };
 
-export default function Overview({ stats, trades }) {
+export default function Overview({ stats, trades, challengeId }) {
   const [overrideStats, setOverrideStats] = useState(null);
+  const [progress, setProgress] = useState(null);
   useEffect(() => {
     api.get("/overrides/stats").then((r) => setOverrideStats(r.data)).catch(() => {});
   }, [trades.length]);
+  useEffect(() => {
+    const url = challengeId ? `/challenges/${challengeId}/progress` : "/challenges/active/progress";
+    api.get(url).then((r) => setProgress(r.data)).catch(() => setProgress(null));
+  }, [challengeId, trades.length]);
 
   if (!stats || stats.total_trades === 0) {
     return (
@@ -46,8 +51,38 @@ export default function Overview({ stats, trades }) {
 
   const pnlClass = (v) => (v >= 0 ? "profit" : "loss");
 
+  const pm = progress?.metrics;
+  const ppColor = (p) => (p >= 65 ? "#00E676" : p >= 35 ? "#F59E0B" : "#FF3B30");
+
   return (
     <div className="space-y-6">
+      {/* Prominent Pass Probability */}
+      {progress?.challenge && pm && (
+        <div className="bg-[#0a0a0a] border border-white/10 p-6 flex flex-col md:flex-row md:items-center gap-6" data-testid="pass-probability-card">
+          <div className="flex items-center gap-5">
+            <div
+              className="relative w-28 h-28 rounded-full flex items-center justify-center shrink-0"
+              style={{ background: `conic-gradient(${ppColor(pm.pass_probability)} ${pm.pass_probability * 3.6}deg, rgba(255,255,255,0.06) 0deg)` }}
+            >
+              <div className="absolute inset-[6px] rounded-full bg-[#0a0a0a] flex flex-col items-center justify-center">
+                <span data-testid="pass-probability-value" className="font-mono text-3xl" style={{ color: ppColor(pm.pass_probability) }}>{Math.round(pm.pass_probability)}%</span>
+                <span className="text-[9px] text-zinc-500 uppercase tracking-widest font-mono">pass odds</span>
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono mb-1">// Pass Probability</div>
+              <div className="font-display text-xl tracking-tight">{progress.challenge.firm_name} · {progress.challenge.profit_target_pct}% target</div>
+              <p className="text-sm text-zinc-400 mt-2 max-w-md" data-testid="pass-probability-pace">{pm.pace_explanation}</p>
+            </div>
+          </div>
+          <div className="md:ml-auto grid grid-cols-3 gap-4 text-center">
+            <div><div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono mb-1">Progress</div><div className="font-mono text-lg">{pm.progress_pct}%</div></div>
+            <div><div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono mb-1">DD Used</div><div className="font-mono text-lg">{pm.dd_used_pct}%</div></div>
+            <div><div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono mb-1">Days Left</div><div className="font-mono text-lg">{pm.days_remaining}</div></div>
+          </div>
+        </div>
+      )}
+
       {/* Trading DNA */}
       <TradingDNA tradesCount={stats.total_trades} />
 

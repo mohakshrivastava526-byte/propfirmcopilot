@@ -22,7 +22,7 @@ const Bar = ({ pct, danger }) => (
   </div>
 );
 
-export default function ChallengeTracker() {
+export default function ChallengeTracker({ selectedChallengeId = "", onSelect, onChanged }) {
   const [progress, setProgress] = useState(null);
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -41,13 +41,14 @@ export default function ChallengeTracker() {
 
   const refresh = async () => {
     try {
-      const [p, l] = await Promise.all([api.get("/challenges/active/progress"), api.get("/challenges")]);
+      const progUrl = selectedChallengeId ? `/challenges/${selectedChallengeId}/progress` : "/challenges/active/progress";
+      const [p, l] = await Promise.all([api.get(progUrl), api.get("/challenges")]);
       setProgress(p.data);
       setList(l.data);
     } finally { setLoading(false); }
   };
 
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { refresh(); }, [selectedChallengeId]);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -67,6 +68,10 @@ export default function ChallengeTracker() {
       await api.post("/challenges", payload);
       toast.success("Challenge active");
       setShowForm(false);
+      const { data } = await api.get("/challenges");
+      const newest = data.find((c) => c.active);
+      if (newest && onSelect) onSelect(newest.id);
+      onChanged && onChanged();
       refresh();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Failed to create");
@@ -76,6 +81,8 @@ export default function ChallengeTracker() {
   const del = async (id) => {
     if (!window.confirm("Delete this challenge?")) return;
     await api.delete(`/challenges/${id}`);
+    if (id === selectedChallengeId && onSelect) onSelect("");
+    onChanged && onChanged();
     refresh();
   };
 
@@ -176,8 +183,9 @@ export default function ChallengeTracker() {
                 <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono">// Pass Probability</div>
                 <div className="font-mono text-xs text-zinc-400">{m.status.toUpperCase()}</div>
               </div>
-              <div className="font-mono text-2xl mb-2">{m.pass_probability}%</div>
+              <div className="font-mono text-2xl mb-2" style={{ color: m.pass_probability >= 65 ? "#00E676" : m.pass_probability >= 35 ? "#F59E0B" : "#FF3B30" }} data-testid="challenge-pass-probability">{m.pass_probability}%</div>
               <Bar pct={m.pass_probability} />
+              {m.pace_explanation && <p className="text-xs text-zinc-500 mt-2 font-mono">{m.pace_explanation}</p>}
             </div>
 
             <div className="bg-[#0a0a0a] border border-white/10 p-5">
@@ -215,12 +223,19 @@ export default function ChallengeTracker() {
         </div>
       )}
 
-      {list.length > 1 && (
-        <div className="bg-[#0a0a0a] border border-white/10 overflow-hidden">
-          <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono p-4 border-b border-white/10">// History</div>
+      {list.length > 0 && (
+        <div className="bg-[#0a0a0a] border border-white/10 overflow-hidden" data-testid="challenge-list">
+          <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-mono p-4 border-b border-white/10">// All Challenges — click to view</div>
           {list.map((c) => (
-            <div key={c.id} className="flex items-center justify-between p-4 border-b border-white/5 text-sm">
-              <div className="font-mono">{c.firm_name} · {fmtMoney(c.account_size)} · {c.start_date.slice(0,10)}</div>
+            <div key={c.id} className={`flex items-center justify-between p-4 border-b border-white/5 text-sm ${c.id === selectedChallengeId ? "bg-[#00E676]/5" : ""}`}>
+              <button
+                data-testid={`challenge-select-${c.id}`}
+                onClick={() => onSelect && onSelect(c.id)}
+                className="font-mono text-left hover:text-[#00E676] transition-colors"
+              >
+                {c.id === selectedChallengeId && <span className="text-[#00E676] mr-2">▸</span>}
+                {c.firm_name} · {fmtMoney(c.account_size)} · {c.start_date.slice(0,10)}
+              </button>
               <div className="flex items-center gap-3">
                 <span className={`text-[10px] font-mono uppercase tracking-widest ${c.status === "passed" ? "text-[#00E676]" : c.status === "failed" ? "text-[#FF3B30]" : "text-zinc-400"}`}>{c.status}{c.active ? " · ACTIVE" : ""}</span>
                 <button onClick={() => del(c.id)} className="text-zinc-500 hover:text-[#FF3B30]"><Trash2 size={12} /></button>
