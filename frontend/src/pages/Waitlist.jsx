@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import api from "@/lib/api";
 import {
   ShieldAlert, AlertTriangle, Repeat, Brain, Search, LayoutDashboard,
@@ -25,7 +25,6 @@ export default function Waitlist() {
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
   const [fill, setFill] = useState(0);
-  const fired = useRef(false);
 
   useEffect(() => {
     const t = setTimeout(() => setFill(73), 400);
@@ -49,8 +48,6 @@ export default function Waitlist() {
       setLoading(false);
     }
   };
-
-  if (fill === 73 && !fired.current) fired.current = true;
 
   return (
     <div className="min-h-screen bg-[#050505] text-white font-sans selection:bg-[#00E676] selection:text-black">

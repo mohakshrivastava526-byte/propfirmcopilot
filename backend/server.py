@@ -173,7 +173,7 @@ async def _challenge_trade_query(user_id: str, challenge_id: Optional[str]) -> d
         return {"user_id": user_id}
     ch = await db.challenges.find_one({"id": challenge_id, "user_id": user_id}, {"_id": 0})
     if not ch:
-        return {"user_id": user_id}
+        return {"user_id": user_id, "id": "__none__"}
     start = ch["start_date"][:10]
     return {"user_id": user_id, "$or": [
         {"challenge_id": challenge_id},
